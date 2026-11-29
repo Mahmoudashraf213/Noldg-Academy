@@ -5,10 +5,14 @@ import { messages } from "./constant/messages.js";
 export const generateToken = ({
   payload,
   secretKey = process.env.SECRET_KEY,
-  expiresIn = process.env.ACCESS_TOKEN_TTL || "5h",
+  expiresIn = process.env.ACCESS_TOKEN_TTL || "15m",
 }) => {
   if (!secretKey) {
     throw new Error(messages.auth.secretMissing);
+  }
+
+  if (process.env.NODE_ENV === "production" && expiresIn === "none") {
+    throw new Error("Tokens without an expiry are not allowed in production");
   }
 
   const options = expiresIn === "none" ? {} : { expiresIn };

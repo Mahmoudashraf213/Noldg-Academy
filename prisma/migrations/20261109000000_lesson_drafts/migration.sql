@@ -1,0 +1,6 @@
+BEGIN;
+
+ALTER TABLE "lessons" ALTER COLUMN "availableFrom" DROP NOT NULL,
+ALTER COLUMN "availableUntil" DROP NOT NULL;
+
+COMMIT;

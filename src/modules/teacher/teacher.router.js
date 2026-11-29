@@ -12,6 +12,7 @@ import {
   getPublicTeacherProfile,
   getPublicTeachers,
   getTeacherApplications,
+  getTeacherApplicationById,
   reviewTeacherApplication,
   signupTeacher,
 } from "./teacher.controller.js";
@@ -20,6 +21,7 @@ import {
   getTeachersSchema,
   parseTeacherOfferings,
   reviewTeacherApplicationSchema,
+  resubmitTeacherApplicationSchema,
   teacherApplicationIdSchema,
   teacherApplicationSchema,
   teacherIdSchema,
@@ -27,6 +29,7 @@ import {
   updateTeacherProfileSchema,
 } from "./teacher.validation.js";
 import { updateMyTeacherProfile } from "./teacher.controller.js";
+import { allowPublicRegistration } from "../auth/auth.router.js";
 
 const teacherRouter = Router();
 const isAccountManager = isAuthorized([roles.ADMIN, roles.SUPER_ADMIN]);
@@ -35,10 +38,22 @@ const isAccountManager = isAuthorized([roles.ADMIN, roles.SUPER_ADMIN]);
 teacherRouter.post(
   "/signup",
   rateLimit({ scope: "teacher-registration", limit: 5, windowMs: 3600000 }),
+  allowPublicRegistration,
   cloudUploads().single("image"),
   parseTeacherOfferings,
   isValid(teacherSignupSchema),
   asyncHandler(signupTeacher)
+);
+
+teacherRouter.put(
+  "/me/application",
+  isAuthenticated(),
+  isAuthorized([roles.TEACHER]),
+  rateLimit({ scope: "teacher-images", limit: 20, windowMs: 900000, key: (req) => req.authUser.id }),
+  cloudUploads().single("image"),
+  parseTeacherOfferings,
+  isValid(resubmitTeacherApplicationSchema),
+  asyncHandler(applyAsTeacher)
 );
 
 // Rejected teachers can update and resubmit their application.
@@ -81,11 +96,36 @@ teacherRouter.get(
   isValid(getTeacherApplicationsSchema, "query"),
   asyncHandler(getTeacherApplications)
 );
+teacherRouter.get(
+  "/applications/:applicationId",
+  isAuthenticated(),
+  isAccountManager,
+  isValid(teacherApplicationIdSchema, "params"),
+  asyncHandler(getTeacherApplicationById)
+);
 teacherRouter.patch(
   "/applications/:applicationId/review",
   isAuthenticated(),
   isAccountManager,
   isValid(teacherApplicationIdSchema, "params"),
+  isValid(reviewTeacherApplicationSchema),
+  asyncHandler(reviewTeacherApplication)
+);
+teacherRouter.post(
+  "/applications/:applicationId/approve",
+  isAuthenticated(),
+  isAccountManager,
+  isValid(teacherApplicationIdSchema, "params"),
+  (req, res, next) => { req.body = { ...req.body, status: "approved" }; next(); },
+  isValid(reviewTeacherApplicationSchema),
+  asyncHandler(reviewTeacherApplication)
+);
+teacherRouter.post(
+  "/applications/:applicationId/reject",
+  isAuthenticated(),
+  isAccountManager,
+  isValid(teacherApplicationIdSchema, "params"),
+  (req, res, next) => { req.body = { ...req.body, status: "rejected" }; next(); },
   isValid(reviewTeacherApplicationSchema),
   asyncHandler(reviewTeacherApplication)
 );

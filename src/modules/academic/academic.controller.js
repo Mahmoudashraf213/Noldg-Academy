@@ -6,6 +6,26 @@ import {
 } from "../../utils/constant/enum.js";
 import { StudyTrack, Subject, TrackSubject } from "../../../db/index.js";
 
+// Return active tracks and their active subjects before registration.
+export const getPublicAcademicCatalog = async (req, res) => {
+  const tracks = await StudyTrack.findMany({
+    where: { isActive: true },
+    select: {
+      id: true, name: true, system: true, stage: true, grade: true,
+      trackSubjects: { where: { subject: { isActive: true } }, select: { subject: { select: { id: true, name: true } } } },
+    },
+    orderBy: [{ system: "asc" }, { stage: "asc" }, { grade: "asc" }],
+  });
+  const systems = { al_azhar: "azhar", egyptian_baccalaureate: "egyptian_bacc" };
+  return res.status(200).json({
+    systems: Object.values(academicSystems).map((system) => systems[system] || system),
+    tracks: tracks.map(({ trackSubjects, system, stage, ...track }) => ({
+      ...track, system: systems[system] || system, stage: stage === "preparatory" ? "prep" : stage,
+      subjects: trackSubjects.map(({ subject }) => subject),
+    })),
+  });
+};
+
 // Return the fixed systems, stages, and grade levels supported by the platform.
 export const getAcademicCatalog = async (req, res) => {
   return res.status(200).json({
@@ -21,34 +41,33 @@ export const getAcademicCatalog = async (req, res) => {
 
 // List active study tracks, optionally filtered by system or stage.
 export const getStudyTracks = async (req, res) => {
-  const { system, stage, isActive } = req.validatedQuery;
-  const tracks = await StudyTrack.findMany({
-    where: {
-      isActive: isActive ?? true,
-      ...(system && { system }),
-      ...(stage && { stage }),
-    },
-    orderBy: [{ system: "asc" }, { stage: "asc" }, { grade: "asc" }],
-  });
+  const { system, stage, isActive, active, page, pageSize, q, sort } = req.validatedQuery;
+  const where = {
+      isActive: active ?? isActive ?? true,
+      ...(system && { system: ({ azhar: "al_azhar", egyptian_bacc: "egyptian_baccalaureate" })[system] || system }),
+      ...(stage && { stage: stage === "prep" ? "preparatory" : stage }),
+      ...(q && { name: { contains: q, mode: "insensitive" } }),
+  };
+  const [tracks, total] = await Promise.all([StudyTrack.findMany({
+    where,
+    orderBy: sort ? { [sort.replace(/^-/, "")]: sort.startsWith("-") ? "desc" : "asc" } : [{ system: "asc" }, { stage: "asc" }, { grade: "asc" }],
+    skip: (page - 1) * pageSize,
+    take: pageSize,
+  }), StudyTrack.count({ where })]);
 
   return res.status(200).json({
     message: messages.academic.fetchedSuccessfully,
     success: true,
     count: tracks.length,
     data: tracks,
+    items: tracks.map(({ isActive, system, stage, ...track }) => ({ ...track, system: ({ al_azhar: "azhar", egyptian_baccalaureate: "egyptian_bacc" })[system] || system, stage: stage === "preparatory" ? "prep" : stage, active: isActive })),
+    page, pageSize, total,
   });
 };
 
 // Create a study track from its system, stage, and grade.
 export const createStudyTrack = async (req, res, next) => {
   const { system, stage, grade, name } = req.body;
-
-  if (
-    system === academicSystems.AMERICAN_DIPLOMA &&
-    stage !== academicStages.SECONDARY
-  ) {
-    return next(new AppError(messages.academic.americanSecondaryOnly, 400));
-  }
 
   const trackExists = await StudyTrack.findFirst({
     where: { system, stage, grade },
@@ -90,17 +109,22 @@ export const updateStudyTrack = async (req, res, next) => {
 
 // List active subjects, or inactive subjects when explicitly requested.
 export const getSubjects = async (req, res) => {
-  const { isActive } = req.validatedQuery;
-  const subjects = await Subject.findMany({
-    where: { isActive: isActive ?? true },
-    orderBy: { name: "asc" },
-  });
+  const { isActive, active, page, pageSize, q, sort } = req.validatedQuery;
+  const where = { isActive: active ?? isActive ?? true, ...(q && { name: { contains: q, mode: "insensitive" } }) };
+  const [subjects, total] = await Promise.all([Subject.findMany({
+    where,
+    orderBy: sort ? { [sort.replace(/^-/, "")]: sort.startsWith("-") ? "desc" : "asc" } : { name: "asc" },
+    skip: (page - 1) * pageSize,
+    take: pageSize,
+  }), Subject.count({ where })]);
 
   return res.status(200).json({
     message: messages.academic.fetchedSuccessfully,
     success: true,
     count: subjects.length,
     data: subjects,
+    items: subjects.map(({ isActive, ...subject }) => ({ ...subject, active: isActive })),
+    page, pageSize, total,
   });
 };
 

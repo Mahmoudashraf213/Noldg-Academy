@@ -4,13 +4,14 @@ import { isAuthorized } from "../../middleware/autheraization.js";
 import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { roles } from "../../utils/constant/enum.js";
-import { createOrder, getOrderById, getOrders } from "./order.controller.js";
+import { cancelOrder, createOrder, getOrderById, getOrders } from "./order.controller.js";
 import {
   createManualOrderSchema,
   createOrderSchema,
   getMyOrdersSchema,
   getOrdersSchema,
   orderIdParamsSchema,
+  orderIdempotencyHeadersSchema,
 } from "./order.validation.js";
 
 const orderRouter = Router();
@@ -22,6 +23,7 @@ orderRouter.post(
   isAuthenticated(),
   isAuthorized([roles.STUDENT]),
   isValid(createOrderSchema),
+  isValid(orderIdempotencyHeadersSchema, "headers"),
   asyncHandler(createOrder)
 );
 orderRouter.get(
@@ -30,6 +32,13 @@ orderRouter.get(
   isAuthorized([roles.STUDENT]),
   isValid(getMyOrdersSchema, "query"),
   asyncHandler(getOrders)
+);
+orderRouter.post(
+  "/:orderId/cancel",
+  isAuthenticated(),
+  isAuthorized([roles.STUDENT]),
+  isValid(orderIdParamsSchema, "params"),
+  asyncHandler(cancelOrder)
 );
 
 // Let account managers create manual orders and inspect the purchase queue.
@@ -43,7 +52,7 @@ orderRouter.post(
 orderRouter.get(
   "/",
   isAuthenticated(),
-  isAccountManager,
+  isAuthorized([roles.STUDENT, roles.ADMIN, roles.SUPER_ADMIN]),
   isValid(getOrdersSchema, "query"),
   asyncHandler(getOrders)
 );

@@ -1,0 +1,397 @@
+{
+  "info": {
+    "name": "Noldg Academy - Student Academic Selection",
+    "description": "Apply the student study-track migration and run node index.js before testing locally. Run folder 1 in order. It creates one unique demo student per run. An active matching academic track must already exist, configured by the super admin. Products must already exist in courses on that track to get a non-empty catalog. Folder 2 contains optional read-only negative checks. Folder 3 changes the demo student track: set nextTrackId to another active track before running it. Uses the existing token header. No credentials are included. Registration is rate limited to 5 requests per hour per IP.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000",
+      "type": "string"
+    },
+    {
+      "key": "stage",
+      "value": "preparatory",
+      "type": "string"
+    },
+    {
+      "key": "system",
+      "value": "general",
+      "type": "string"
+    },
+    {
+      "key": "grade",
+      "value": "2",
+      "type": "string"
+    },
+    {
+      "key": "trackId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "nextTrackId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "studentName",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "studentEmail",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "studentPassword",
+      "value": "Before123!",
+      "type": "string"
+    },
+    {
+      "key": "studentToken",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1 - Register and browse (run in order)",
+      "item": [
+        {
+          "name": "1 - Get all registration choices",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/registration-options"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2 - Select stage, system and grade",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/registration-options?stage={{stage}}&system={{system}}&grade={{grade}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.unset('trackId');",
+                  "if (pm.response.code === 200) {",
+                  "  const tracks = pm.response.json().data.tracks;",
+                  "  pm.test('An active track exists for the selected choices', () => pm.expect(tracks.length).to.be.above(0));",
+                  "  if (tracks.length) pm.collectionVariables.set('trackId', tracks[0]._id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3 - Register demo student",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{studentName}}\",\n  \"email\": \"{{studentEmail}}\",\n  \"phone\": \"01012345678\",\n  \"password\": \"{{studentPassword}}\",\n  \"trackId\": \"{{trackId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('trackId')) throw new Error('Run request 2 and select an existing active track first.');",
+                  "const suffix = Date.now().toString() + Math.floor(Math.random() * 10000).toString();",
+                  "pm.collectionVariables.set('studentName', 'Postman Student ' + suffix);",
+                  "pm.collectionVariables.set('studentEmail', 'postman.student.' + suffix + '@example.com');",
+                  "pm.collectionVariables.unset('studentToken');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 201', () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) pm.test('Selected track saved', () => pm.expect(pm.response.json().data.trackId).to.eql(pm.collectionVariables.get('trackId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4 - Login demo student",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{studentEmail}}\",\n  \"password\": \"{{studentPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.unset('studentToken');",
+                  "if (pm.response.code === 200) pm.collectionVariables.set('studentToken', pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5 - Verify selected academic profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "token",
+                "value": "{{studentToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 200', () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "  const track = pm.response.json().data.track;",
+                  "  pm.test('Correct stage, system and grade', () => {",
+                  "    pm.expect(track.stage).to.eql(pm.collectionVariables.get('stage'));",
+                  "    pm.expect(track.system).to.eql(pm.collectionVariables.get('system'));",
+                  "    pm.expect(track.grade).to.eql(Number(pm.collectionVariables.get('grade')));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "6 - Browse matching products",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "token",
+                "value": "{{studentToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/products?page=1&limit=20"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 200', () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.test('Every product belongs to the selected track', () => {",
+                  "  pm.response.json().data.forEach(row => pm.expect(row.product.courseId.trackId._id).to.eql(pm.collectionVariables.get('trackId')));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2 - Optional negative checks",
+      "item": [
+        {
+          "name": "Reject primary stage",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/registration-options?stage=primary"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject catalog track override",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "token",
+                "value": "{{studentToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/products?trackId={{trackId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject unauthenticated catalog",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/products"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3 - Optional change track (set nextTrackId first)",
+      "item": [
+        {
+          "name": "Change student track",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "token",
+                "value": "{{studentToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/auth/update",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"trackId\": \"{{nextTrackId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('nextTrackId')) throw new Error('Set nextTrackId to another active track ID first.');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 200', () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.test('Track changed', () => pm.expect(pm.response.json().data.trackId).to.eql(pm.collectionVariables.get('nextTrackId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check products after track change",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "token",
+                "value": "{{studentToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/products?page=1&limit=20"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Expected HTTP 200', () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.test('Every product belongs to the new track', () => {",
+                  "  pm.response.json().data.forEach(row => pm.expect(row.product.courseId.trackId._id).to.eql(pm.collectionVariables.get('nextTrackId')));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -103,6 +103,7 @@ export const messages = {
     },
     // Messages returned by academic catalog endpoints.
     academic: {
+        studentTrackRequired: "Select your study track in your profile before browsing products",
         fetchedSuccessfully: "Academic data fetched successfully",
         created: "Academic record created successfully",
         updated: "Academic record updated successfully",

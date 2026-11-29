@@ -33,7 +33,8 @@ export const formatLessonProgress = (progress, lesson) => {
       : 0,
     lastPosition: progress?.lastPosition ?? 0,
     watchedRanges: progress?.watchedRanges ?? [],
-    completed: durationSeconds > 0 && watchedSeconds + 0.01 >= durationSeconds,
+    completed: durationSeconds > 0 && watchedSeconds >= durationSeconds * 0.75,
+    thresholdReached: durationSeconds > 0 && watchedSeconds >= durationSeconds * 0.75,
   };
 };
 
@@ -52,7 +53,7 @@ export const getWatchRequirement = async (studentId, lesson, transaction = prism
     prerequisiteLessonId: lesson.prerequisiteLessonId,
     requiredWatchPercentage: lesson.requiredWatchPercentage,
     watchedPercentage: duration > 0 ? Number(Math.min(100, watched / duration * 100).toFixed(2)) : 0,
-    isMet: Number.isFinite(duration) && duration > 0 && watched + 0.01 >= duration * lesson.requiredWatchPercentage / 100,
+    isMet: Number.isFinite(duration) && duration > 0 && watched >= duration * lesson.requiredWatchPercentage / 100,
   };
 };
 

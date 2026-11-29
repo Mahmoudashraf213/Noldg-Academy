@@ -1,12 +1,25 @@
 import joi from "joi";
 import { generalFields } from "../../utils/generalFields.js";
+import { academicStages, academicSystems } from "../../utils/constant/enum.js";
+
+export const registrationOptionsSchema = joi.object({
+  stage: joi.string().valid(...Object.values(academicStages)).optional(),
+  system: joi.string().valid(...Object.values(academicSystems)).optional(),
+  grade: joi.number().integer().min(1).max(3).optional(),
+});
 
 // Validate the required account details for registration.
 export const registerSchema = joi.object({
+  trackId: generalFields.objectId.required(),
   name: generalFields.name.required(),
   email: generalFields.email.required(),
   phone: generalFields.phone.required(),
   password: generalFields.password.required(),
+});
+
+export const registerStudentSchema = registerSchema.keys({
+  parentPhone: generalFields.phone.required(),
+  acceptTerms: joi.boolean().valid(true).required(),
 });
 
 // Require exactly one login identifier together with the password.
@@ -18,6 +31,7 @@ export const loginSchema = joi.object({
 
 // Allow profile updates while rejecting an empty update body.
 export const updateUserSchema = joi.object({
+  trackId: generalFields.objectId.optional(),
   name: generalFields.name.optional(),
   email: generalFields.email.optional(),
   phone: generalFields.phone.optional(),

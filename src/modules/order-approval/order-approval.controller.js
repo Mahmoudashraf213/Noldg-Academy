@@ -76,6 +76,7 @@ export const reviewOrder = async (req, res) => {
     await transaction.orderApproval.create({
       data: { orderId: order.id, reviewedBy: req.authUser.id, status, reason, reviewedAt },
     });
+    await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "order_reviewed", entityId: order.id, details: { status, reason: reason || "" } } });
     if (status === orderStatuses.APPROVED) {
       await recordOrderSale(order, {
         receivedBy: req.body.receivedBy || req.authUser.id,

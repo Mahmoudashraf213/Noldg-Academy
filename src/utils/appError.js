@@ -2,10 +2,12 @@ import { messages } from "./constant/messages.js";
 
 // Attach an HTTP status code to an application error.
 export class AppError extends Error {
-    constructor(message, statusCode) {
+    constructor(message, statusCode, code, details) {
         super(message);
         this.statusCode = statusCode || 500;
         this.success = false;
+        this.code = code;
+        this.details = details;
     }
 }
 
@@ -20,8 +22,10 @@ export const globalErrorHandling = async (err, req, res, next) => {
           ? messages.error.invalidRequest
           : messages.error.internal;
 
+    const codes = { 400: "BAD_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT", 413: "FILE_TOO_LARGE", 429: "RATE_LIMITED" };
     return res.status(statusCode).json({
         message,
-        success: false
+        success: false,
+        error: { code: err.code && err instanceof AppError ? err.code : codes[statusCode] || "INTERNAL_ERROR", message, details: err instanceof AppError ? err.details || {} : {} }
     });
 }

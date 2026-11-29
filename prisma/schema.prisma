@@ -8,20 +8,24 @@ datasource db {
 
 model User {
   id                      String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
-  name                    String    @unique @db.VarChar(255)
+  name                    String    @db.VarChar(255)
   email                   String    @unique @db.VarChar(320)
   phone                   String    @db.VarChar(64)
+  parentPhone             String?   @db.VarChar(64)
+  termsAcceptedAt         DateTime? @db.Timestamptz(3)
   password                String    @db.VarChar(255)
   isVerified              Boolean   @default(true)
   status                  String    @default("active") @db.VarChar(32)
   sessionVersion          Int       @default(0)
   activeDeviceId          String?   @db.VarChar(255)
   activeSessionExpiresAt  DateTime? @db.Timestamptz(3)
+  trackId                 String?  @db.VarChar(24)
   roles                   String    @default("student") @db.VarChar(32)
   createdAt               DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime  @updatedAt @db.Timestamptz(3)
 
   devices                 Device[]
+  track                   StudyTrack? @relation(fields: [trackId], references: [id], onDelete: SetNull)
   passwordReset           PasswordReset?
   notificationConnections NotificationConnection[]
   teacherProfile          TeacherProfile? @relation("TeacherUser")
@@ -49,6 +53,7 @@ model User {
   assessmentAttempts      AssessmentAttempt[]
   gradedAssessmentAnswers AssessmentAnswer[] @relation("AssessmentAnswerGrader")
 
+  @@index([name])
   @@map("users")
 }
 
@@ -59,6 +64,18 @@ model SecurityRateLimit {
 
   @@index([expiresAt])
   @@map("security_rate_limits")
+}
+
+model AuditLog {
+  id        String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  actorId   String   @db.VarChar(24)
+  action    String   @db.VarChar(64)
+  entityId  String   @db.VarChar(64)
+  details   Json     @default("{}")
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([createdAt(sort: Desc), id])
+  @@map("audit_logs")
 }
 
 model PasswordReset {
@@ -167,6 +184,7 @@ model StudyTrack {
   trackSubjects    TrackSubject[]
   teacherOfferings TeacherOffering[]
   courses          Course[]
+  students         User[]
 
   @@unique([system, stage, grade])
   @@map("study_tracks")
@@ -208,6 +226,8 @@ model TeacherProfile {
   profileImage         Json?
   commissionPercentage Float?
   approvalStatus       String   @default("pending") @db.VarChar(32)
+  rejectionReason      String?  @db.VarChar(1000)
+  statusHistory        Json     @default("[]")
   reviewedBy           String?  @db.VarChar(24)
   reviewedAt           DateTime? @db.Timestamptz(3)
   createdAt            DateTime @default(now()) @db.Timestamptz(3)
@@ -265,8 +285,8 @@ model Lesson {
   isFree        Boolean  @default(false)
   prerequisiteLessonId String? @db.VarChar(24)
   requiredWatchPercentage Float @default(100)
-  availableFrom DateTime @db.Timestamptz(3)
-  availableUntil DateTime @db.Timestamptz(3)
+  availableFrom DateTime? @db.Timestamptz(3)
+  availableUntil DateTime? @db.Timestamptz(3)
   video         Json?
   attachments   Json     @default("[]")
   publishedAt   DateTime? @db.Timestamptz(3)
@@ -347,6 +367,7 @@ model PlatformSettings {
 model Order {
   id                   String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
   referenceNumber      String   @unique @db.VarChar(64)
+  idempotencyKey       String?  @db.VarChar(128)
   studentId            String   @db.VarChar(24)
   teacherId            String   @db.VarChar(24)
   productId            String   @db.VarChar(24)
@@ -375,6 +396,7 @@ model Order {
   ledgerEntry   LedgerEntry?
 
   @@index([studentId, createdAt(sort: Desc)])
+  @@unique([studentId, idempotencyKey])
   @@index([teacherId, createdAt(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@map("orders")

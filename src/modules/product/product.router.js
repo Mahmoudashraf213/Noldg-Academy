@@ -6,6 +6,7 @@ import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { roles } from "../../utils/constant/enum.js";
 import {
   createProduct,
+  getStudentProducts,
   getMyProducts,
   getPlatformCommission,
   getProductPricing,
@@ -16,6 +17,7 @@ import {
 } from "./product.controller.js";
 import {
   createProductSchema,
+  getStudentProductsSchema,
   productIdParamsSchema,
   teacherIdParamsSchema,
   updateCommissionSchema,
@@ -24,6 +26,14 @@ import {
 } from "./product.validation.js";
 
 const productRouter = Router();
+
+productRouter.get(
+  "/",
+  isAuthenticated(),
+  isAuthorized([roles.STUDENT]),
+  isValid(getStudentProductsSchema, "query"),
+  asyncHandler(getStudentProducts)
+);
 
 // Read and update the platform commission as a super admin.
 productRouter.get(

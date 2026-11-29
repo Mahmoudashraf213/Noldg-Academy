@@ -2,6 +2,13 @@ import joi from "joi";
 import { generalFields } from "../../utils/generalFields.js";
 import { productTypes } from "../../utils/constant/enum.js";
 
+export const getStudentProductsSchema = joi.object({
+  page: generalFields.page.default(1),
+  limit: generalFields.limit.default(20),
+  subjectId: generalFields.objectId.optional(),
+  type: joi.string().valid(...Object.values(productTypes)).optional(),
+});
+
 // Validate a product identifier in product-specific routes.
 export const productIdParamsSchema = joi.object({
   productId: generalFields.objectId.required(),

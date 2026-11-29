@@ -1,0 +1,7 @@
+BEGIN;
+
+ALTER TABLE "users"
+ADD COLUMN "parentPhone" VARCHAR(64),
+ADD COLUMN "termsAcceptedAt" TIMESTAMPTZ(3);
+
+COMMIT;

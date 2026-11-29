@@ -213,7 +213,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
       cloudinary.uploader.destroy = async (id) => { destroyed = id; return { result: "ok" }; };
       try {
         await assert.rejects(signupTeacher({ body: { name: "rollback-teacher", email: "rollback-teacher@example.com", phone: "+201012345678", password: "Before123!", bio: "x".repeat(1001), offerings: [{ trackId: track.id, subjectId: subject.id }] }, file: { path: "nonexistent-image-fixture" } }, response(), next), (error) => error.code === "P2000");
-        assert.equal(await prisma.user.findUnique({ where: { name: "rollback-teacher" } }), null);
+        assert.equal(await prisma.user.findFirst({ where: { name: "rollback-teacher" } }), null);
         assert.equal(destroyed, "uncommitted-image");
       } finally { cloudinary.uploader.upload = originalUpload; cloudinary.uploader.destroy = originalDestroy; }
     });
@@ -312,6 +312,50 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
       assert.equal(challenge.deliveryAttempts, 3);
       assert.equal(challenge.delivered, false);
       await assert.rejects(resetPassword({ body: { email: student.email, code: "123456", password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
+    });
+
+    await t.test("student registration and catalog isolate the selected system, stage and grade", async () => {
+      const { register, updateUserProfile, getRegistrationOptions } = await import("../src/modules/auth/auth.controller.js");
+      const { getStudentProducts } = await import("../src/modules/product/product.controller.js");
+      const owner = await createUser("catalog-teacher", "teacher");
+      await prisma.teacherProfile.create({ data: { userId: owner.id, approvalStatus: "approved" } });
+      const academicChoices = [
+        { system: "general", stage: "preparatory", grade: 2 },
+        { system: "general", stage: "preparatory", grade: 3 },
+        { system: "languages", stage: "preparatory", grade: 2 },
+        { system: "general", stage: "secondary", grade: 2 },
+      ];
+      const tracks = [];
+      const products = [];
+      for (const choice of academicChoices) {
+        const track = await prisma.studyTrack.create({ data: { ...choice, name: `${choice.system}-${choice.stage}-${choice.grade}` } });
+        tracks.push(track);
+        const course = await prisma.course.create({ data: { teacherId: owner.id, trackId: track.id, subjectId: subject.id } });
+        products.push(await prisma.product.create({ data: { courseId: course.id, type: "package", name: track.name, price: 100, announcedLessonCount: 5 } }));
+      }
+      await prisma.product.create({ data: { courseId: products[0].courseId, type: "package", name: "Inactive package", price: 100, announcedLessonCount: 5, isActive: false } });
+      const registered = response();
+      await register({ body: { name: "Catalog student", email: "catalog-student@example.com", phone: "+201012345678", password: "Before123!", trackId: tracks[0].id } }, registered, next);
+      assert.equal(registered.statusCode, 201);
+      assert.equal(registered.body.data.trackId, tracks[0].id);
+      const authUser = { id: registered.body.data.id };
+      const catalog = response();
+      await getStudentProducts({ authUser, validatedQuery: { page: 1, limit: 20 } }, catalog, next);
+      assert.equal(catalog.body.count, 1);
+      assert.equal(catalog.body.data[0].product.id, products[0].id);
+      assert.equal(catalog.body.data[0].product.courseId.trackId.stage, "preparatory");
+      await updateUserProfile({ authUser, body: { trackId: tracks[3].id } }, response(), next);
+      const updatedCatalog = response();
+      await getStudentProducts({ authUser, validatedQuery: { page: 1, limit: 20 } }, updatedCatalog, next);
+      assert.equal(updatedCatalog.body.count, 1);
+      assert.equal(updatedCatalog.body.data[0].product.id, products[3].id);
+      const choices = response();
+      await getRegistrationOptions({ validatedQuery: { system: "general", stage: "preparatory", grade: 2 } }, choices);
+      assert.deepEqual(choices.body.data.tracks.map((track) => track.id), [tracks[0].id]);
+      await prisma.studyTrack.update({ where: { id: tracks[3].id }, data: { isActive: false } });
+      const inactiveCatalog = response();
+      await getStudentProducts({ authUser, validatedQuery: { page: 1, limit: 20 } }, inactiveCatalog, next);
+      assert.equal(inactiveCatalog.body.count, 0);
     });
 
     await t.test("security cleanup removes expired challenges using PostgreSQL time", async () => {

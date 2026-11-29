@@ -1,8 +1,9 @@
 import { Prisma } from "@prisma/client";
 import { Lesson, LessonProgress, PlaybackSession, prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
+import cloudinary from "../../utils/cloud.js";
 import { messages } from "../../utils/constant/messages.js";
-import { roles, teacherApprovalStatuses } from "../../utils/constant/enum.js";
+import { lessonStatuses, productTypes, roles, teacherApprovalStatuses } from "../../utils/constant/enum.js";
 import {
   assertLessonPlaybackAccess,
   formatLessonProgress,
@@ -13,6 +14,68 @@ import {
   mergeWatchedRanges,
   playbackLeaseMs,
 } from "./learning.utils.js";
+
+const studentLessonWhere = (studentId, trackId) => ({
+  status: lessonStatuses.PUBLISHED,
+  course: { is: { trackId } },
+  OR: [
+    { isFree: true },
+    { product: { is: { accesses: { some: { studentId } } } } },
+    { course: { is: { products: { some: { type: productTypes.PACKAGE, accesses: { some: { studentId } } } } } } },
+  ],
+});
+
+const studentLessonSelect = (studentId) => ({
+  id: true, courseId: true, title: true, description: true, type: true, isFree: true,
+  availableFrom: true, availableUntil: true, video: true, attachments: true,
+  progress: { where: { studentId }, select: { videoPublicId: true, durationSeconds: true, watchedSeconds: true, lastPosition: true } },
+  course: { select: { teacherId: true, subject: { select: { id: true, name: true } } } },
+  assessments: { where: { type: "quiz", status: "published" }, select: { id: true }, take: 1 },
+});
+
+const formatStudentLesson = (lesson, now) => {
+  const current = lesson.progress.find((item) => item.videoPublicId === lesson.video?.publicId && item.durationSeconds === Number(lesson.video?.duration));
+  const progress = formatLessonProgress(current, lesson);
+  return {
+    id: lesson.id, courseId: lesson.courseId, teacherId: lesson.course.teacherId, subject: lesson.course.subject,
+    title: lesson.title, description: lesson.description, kind: lesson.type,
+    availableFrom: lesson.availableFrom, availableUntil: lesson.availableUntil,
+    availability: lesson.availableFrom > now ? "upcoming" : lesson.availableUntil <= now ? "ended" : "available",
+    access: lesson.isFree ? "free" : "owned",
+    progress: { watchedPercent: progress.watchedPercentage, thresholdReached: progress.thresholdReached, lastPositionSeconds: progress.lastPosition },
+    attachments: lesson.attachments.map(({ name, sizeBytes }) => ({ name, sizeBytes: sizeBytes ?? null })),
+    quiz: { available: progress.thresholdReached && lesson.assessments.length > 0, ...(lesson.assessments[0] && { id: lesson.assessments[0].id }) },
+  };
+};
+
+export const getMyLessons = async (req, res, next) => {
+  const student = await prisma.user.findUnique({ where: { id: req.authUser.id }, select: { trackId: true } });
+  if (!student?.trackId) return next(new AppError(messages.academic.studentTrackRequired, 400, "TRACK_REQUIRED"));
+  const { page, pageSize, availability, teacherId, courseId, q, sort } = req.validatedQuery;
+  const now = new Date();
+  const where = { ...studentLessonWhere(req.authUser.id, student.trackId),
+    ...(courseId && { courseId }),
+    ...(teacherId && { course: { is: { trackId: student.trackId, teacherId } } }),
+    ...(q && { title: { contains: q, mode: "insensitive" } }),
+    ...(availability === "upcoming" && { availableFrom: { gt: now } }),
+    ...(availability === "available" && { availableFrom: { lte: now }, availableUntil: { gt: now } }),
+    ...(availability === "ended" && { availableUntil: { lte: now } }),
+  };
+  const [lessons, total] = await Promise.all([
+    Lesson.findMany({ where, select: studentLessonSelect(req.authUser.id), orderBy: { availableUntil: sort.startsWith("-") ? "desc" : "asc" }, skip: (page - 1) * pageSize, take: pageSize }),
+    Lesson.count({ where }),
+  ]);
+  return res.status(200).json({ items: lessons.map((lesson) => formatStudentLesson(lesson, now)), page, pageSize, total, serverNow: now });
+};
+
+export const getMyLesson = async (req, res, next) => {
+  const student = await prisma.user.findUnique({ where: { id: req.authUser.id }, select: { trackId: true } });
+  if (!student?.trackId) return next(new AppError(messages.academic.studentTrackRequired, 400, "TRACK_REQUIRED"));
+  const lesson = await Lesson.findFirst({ where: { ...studentLessonWhere(req.authUser.id, student.trackId), id: req.validatedParams.lessonId }, select: studentLessonSelect(req.authUser.id) });
+  if (!lesson) return next(new AppError(messages.lesson.notFound, 404));
+  const now = new Date();
+  return res.status(200).json({ ...formatStudentLesson(lesson, now), serverNow: now });
+};
 
 // Start only an eligible video before replacing the student's previous session.
 export const startPlaybackSession = async (req, res) => {
@@ -51,13 +114,25 @@ export const startPlaybackSession = async (req, res) => {
         expiresAt: new Date(now.getTime() + playbackLeaseMs),
       },
     });
-    return { session, progress: formatLessonProgress(progress, lesson) };
+    return { session, progress: formatLessonProgress(progress, lesson), ...(req.lessonPlaybackContract && { video: lesson.video, availableUntil: lesson.availableUntil }) };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  if (req.lessonPlaybackContract) {
+    const expiresAt = new Date(Math.min(result.availableUntil.getTime(), Date.now() + 15 * 60 * 1000));
+    const url = cloudinary.utils.private_download_url(result.video.publicId, result.video.format, { resource_type: "video", type: "authenticated", expires_at: Math.floor(expiresAt.getTime() / 1000), attachment: false });
+    const phone = req.authUser.phone || "";
+    return res.status(200).json({ sessionId: result.session.id, source: { method: "file", url, expiresAt }, startPositionSeconds: result.session.lastPosition, heartbeatIntervalSeconds, watermark: { text: `${req.authUser.name} • ${phone ? `****${phone.slice(-4)}` : ""}` }, serverNow: new Date() });
+  }
   return res.status(201).json({
     message: messages.learning.sessionStarted,
     success: true,
     data: { ...result, heartbeatIntervalSeconds, maximumHeartbeatGapSeconds },
   });
+};
+
+export const startLessonPlayback = async (req, res) => {
+  req.body.lessonId = req.validatedParams.lessonId;
+  req.lessonPlaybackContract = true;
+  return startPlaybackSession(req, res);
 };
 
 // Credit plausible continuous playback once, using server time rather than client duration claims.
@@ -111,7 +186,7 @@ export const savePlaybackHeartbeat = async (req, res) => {
       progress: formatLessonProgress(saved, lesson),
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  return res.status(200).json({ message: messages.learning.heartbeatSaved, success: true, data: result });
+  return res.status(200).json({ message: messages.learning.heartbeatSaved, success: true, data: result, watchedSeconds: result.progress.watchedSeconds, watchedPercent: result.progress.watchedPercentage, thresholdReached: result.progress.thresholdReached, nextHeartbeatInSeconds: heartbeatIntervalSeconds, serverNow: new Date() });
 };
 
 export const closePlaybackSession = async (req, res, next) => {
@@ -119,7 +194,10 @@ export const closePlaybackSession = async (req, res, next) => {
     where: { id: req.validatedParams.sessionId, studentId: req.authUser.id, authSessionVersion: req.authUser.sessionVersion, status: "active" },
     data: { status: "closed", closedAt: new Date() },
   });
-  if (!closed.count) return next(new AppError(messages.learning.sessionNotActive, 409));
+  if (!closed.count) {
+    const session = await PlaybackSession.findFirst({ where: { id: req.validatedParams.sessionId, studentId: req.authUser.id, authSessionVersion: req.authUser.sessionVersion, status: "closed" }, select: { id: true } });
+    if (!session) return next(new AppError(messages.learning.sessionNotActive, 409));
+  }
   return res.status(200).json({ message: messages.learning.sessionClosed, success: true });
 };
 

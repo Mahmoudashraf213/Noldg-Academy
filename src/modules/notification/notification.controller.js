@@ -3,6 +3,16 @@ import { isAuthenticated } from "../../middleware/authentication.js";
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
 import { getNotificationInbox } from "./notification.utils.js";
+import { generateToken } from "../../utils/token.js";
+
+export const createStreamTicket = async (req, res) => {
+  const ticket = generateToken({
+    payload: { tokenType: "notification_stream", _id: req.authUser.id, sessionVersion: req.authUser.sessionVersion, deviceId: req.authUser.activeDeviceId },
+    expiresIn: "30s",
+  });
+  res.setHeader("Cache-Control", "no-store");
+  return res.status(200).json({ ticket, expiresInSeconds: 30 });
+};
 
 export const getNotifications = async (req, res) => {
   const inbox = await getNotificationInbox(req.authUser.id, req.validatedQuery);
@@ -58,7 +68,7 @@ export const streamNotifications = async (req, res) => {
     if (!res.writableEnded) res.end();
   };
   const writeInbox = (inbox) => {
-    const payload = JSON.stringify({ ...inbox, data: inbox.data.map(({ id, ...row }) => ({ _id: id, ...row })) });
+    const payload = JSON.stringify(inbox);
     if (payload !== previous) {
       previous = payload;
       if (!res.write(`event: notifications\ndata: ${payload}\n\n`)) close();
@@ -67,7 +77,7 @@ export const streamNotifications = async (req, res) => {
   const poll = async () => {
     try {
       let authError;
-      await isAuthenticated()(req, res, (error) => { authError = error; });
+      await isAuthenticated({ streamTicket: Boolean(req.streamAuthPayload) })(req, res, (error) => { authError = error; });
       if (authError || closed) return close();
       const renewed = await prisma.notificationConnection.updateMany({ where: { id: lease.id, expiresAt: { gt: new Date() } }, data: { expiresAt: new Date(Date.now() + 60000) } });
       if (!renewed.count) return close();

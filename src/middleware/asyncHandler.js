@@ -11,6 +11,8 @@ export const asyncHandler = (fn) => {
         }
 
         if (err.code === 11000 || err.code === "P2002") {
+          const target = err.meta?.target;
+          if (Array.isArray(target) && target.includes("email")) return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
           return next(new AppError(messages.error.duplicateRecord, 409));
         }
 

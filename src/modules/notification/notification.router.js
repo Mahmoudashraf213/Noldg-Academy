@@ -4,6 +4,7 @@ import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import {
   getNotifications,
+  createStreamTicket,
   markAllNotificationsRead,
   markNotificationRead,
   streamNotifications,
@@ -15,9 +16,11 @@ import {
 
 const notificationRouter = Router();
 
+notificationRouter.post("/stream-ticket", isAuthenticated(), asyncHandler(createStreamTicket));
+
 notificationRouter.get(
   "/stream",
-  isAuthenticated(),
+  (req, res, next) => isAuthenticated({ streamTicket: typeof req.query.ticket === "string" })(req, res, next),
   asyncHandler(streamNotifications)
 );
 notificationRouter.get(

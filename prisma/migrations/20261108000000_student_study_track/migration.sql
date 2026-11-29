@@ -1,0 +1,3 @@
+ALTER TABLE "users" ADD COLUMN "trackId" VARCHAR(24);
+
+ALTER TABLE "users" ADD CONSTRAINT "users_trackId_fkey" FOREIGN KEY ("trackId") REFERENCES "study_tracks"("id") ON DELETE SET NULL ON UPDATE CASCADE;

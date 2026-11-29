@@ -1,8 +1,23 @@
 import joi from "joi";
 import { generalFields } from "../../utils/generalFields.js";
 
+export const myLessonsSchema = joi.object({
+  page: generalFields.page.default(1),
+  pageSize: generalFields.limit.default(20),
+  availability: joi.string().valid("available", "upcoming", "ended").optional(),
+  teacherId: generalFields.objectId.optional(),
+  courseId: generalFields.objectId.optional(),
+  q: joi.string().trim().max(150).optional(),
+  sort: joi.string().valid("availableUntil", "-availableUntil").default("availableUntil"),
+});
+
 export const startPlaybackSchema = joi.object({
   lessonId: generalFields.objectId.required(),
+  positionSeconds: joi.number().min(0).optional(),
+  playbackRate: joi.number().min(0.25).max(2).default(1),
+});
+
+export const lessonPlaybackSchema = joi.object({
   positionSeconds: joi.number().min(0).optional(),
   playbackRate: joi.number().min(0.25).max(2).default(1),
 });

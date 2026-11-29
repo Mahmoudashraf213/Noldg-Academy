@@ -4,7 +4,7 @@ import { isAuthorized } from "../../middleware/autheraization.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { roles } from "../../utils/constant/enum.js";
 import { getCourseStudents, getMyCourses } from "./course.controller.js";
-import { courseIdParamsSchema } from "./course.validation.js";
+import { courseIdParamsSchema, getMyCoursesSchema } from "./course.validation.js";
 import { isValid } from "../../middleware/vaildation.js";
 
 const courseRouter = Router();
@@ -14,6 +14,7 @@ courseRouter.get(
   "/my",
   isAuthenticated(),
   isAuthorized([roles.TEACHER]),
+  isValid(getMyCoursesSchema, "query"),
   asyncHandler(getMyCourses)
 );
 

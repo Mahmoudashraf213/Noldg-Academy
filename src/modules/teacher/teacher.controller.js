@@ -97,11 +97,11 @@ export const signupTeacher = async (req, res, next) => {
   const normalizedEmail = email.trim().toLowerCase();
   const trimmedName = name.trim();
   const userExists = await User.findFirst({
-    where: { OR: [{ email: normalizedEmail }, { name: trimmedName }] },
+    where: { email: normalizedEmail },
   });
 
   if (userExists) {
-    return next(new AppError(messages.user.alreadyExist, 409));
+    return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
   }
 
   const profileImage = req.file ? await uploadTeacherImage(req.file) : null;
@@ -148,7 +148,7 @@ export const signupTeacher = async (req, res, next) => {
     message: messages.teacher.signupCreated,
     success: true,
     data: {
-      user: { _id: user.id, name: user.name, email: user.email, roles: user.roles },
+      user: { id: user.id, name: user.name, email: user.email, roles: user.roles },
       application: formatTeacherProfile(application),
     },
   });
@@ -178,16 +178,34 @@ export const applyAsTeacher = async (req, res, next) => {
     return next(new AppError(messages.teacher.applicationAlreadyExists, 409));
   }
 
+  const normalizedEmail = req.body.email?.trim().toLowerCase();
+  if (normalizedEmail) {
+    const emailExists = await User.findFirst({ where: { email: normalizedEmail, id: { not: req.authUser.id } } });
+    if (emailExists) return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
+  }
+
   const profileImage = req.file ? await uploadTeacherImage(req.file) : undefined;
   const previousImagePublicId = existingApplication.profileImage?.publicId;
   let application;
   try {
     application = await prisma.$transaction(async (transaction) => {
+      const claim = await transaction.teacherProfile.updateMany({
+        where: { id: existingApplication.id, approvalStatus: teacherApprovalStatuses.REJECTED },
+        data: { approvalStatus: teacherApprovalStatuses.PENDING },
+      });
+      if (!claim.count) throw new AppError(messages.teacher.applicationAlreadyExists, 409, "ALREADY_REVIEWED");
+      const userData = {
+        ...(req.body.name && { name: req.body.name.trim() }),
+        ...(normalizedEmail && { email: normalizedEmail }),
+        ...(req.body.phone && { phone: req.body.phone }),
+      };
+      if (Object.keys(userData).length) await transaction.user.update({ where: { id: req.authUser.id }, data: userData });
       const updated = await transaction.teacherProfile.update({
         where: { id: existingApplication.id },
         data: {
           bio: req.body.bio,
           approvalStatus: teacherApprovalStatuses.PENDING,
+          rejectionReason: null,
           reviewedBy: null,
           reviewedAt: null,
           ...(profileImage && { profileImage }),
@@ -268,15 +286,6 @@ export const updateMyTeacherProfile = async (req, res, next) => {
   }
 
   const normalizedName = name?.trim();
-  if (normalizedName && normalizedName !== user.name) {
-    const nameExists = await User.findFirst({
-      where: { name: normalizedName, id: { not: user.id } },
-    });
-    if (nameExists) {
-      return next(new AppError(messages.user.nameTaken, 409));
-    }
-  }
-
   const profileImage = req.file ? await uploadTeacherImage(req.file) : undefined;
   const previousImagePublicId = profile.profileImage?.publicId;
   const userData = {
@@ -348,9 +357,10 @@ export const getMyTeacherApplication = async (req, res, next) => {
 
 // List teacher applications for account managers.
 export const getTeacherApplications = async (req, res) => {
-  const { page, limit, status } = req.validatedQuery;
+  const { page, status, q } = req.validatedQuery;
+  const limit = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
   const skip = (page - 1) * limit;
-  const where = { approvalStatus: status ?? teacherApprovalStatuses.PENDING };
+  const where = { ...(status && { approvalStatus: status }), ...(q && { user: { is: { OR: ["name", "email", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) } } }) };
   const [applications, total] = await Promise.all([
     TeacherProfile.findMany({
       where,
@@ -379,20 +389,40 @@ export const getTeacherApplications = async (req, res) => {
     success: true,
     count: total,
     data,
+    items: data,
+    page,
+    pageSize: limit,
+    total,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
+};
+
+export const getTeacherApplicationById = async (req, res, next) => {
+  const application = await TeacherProfile.findUnique({
+    where: { id: req.validatedParams.applicationId },
+    include: {
+      user: { select: { id: true, name: true, email: true, phone: true, roles: true } },
+      offerings: { include: { track: true, subject: true } },
+    },
+  });
+  if (!application) return next(new AppError(messages.teacher.applicationNotFound, 404));
+  const { user, ...profile } = application;
+  return res.status(200).json({ message: messages.teacher.fetchedSuccessfully, success: true, data: formatTeacherProfile({ ...profile, userId: user }, true) });
 };
 
 // Approve or reject a pending teacher application.
 export const reviewTeacherApplication = async (req, res, next) => {
   const { applicationId } = req.validatedParams;
-  const { status } = req.body;
-  const application = await TeacherProfile.findFirst({
-    where: { id: applicationId, approvalStatus: teacherApprovalStatuses.PENDING },
+  const { status, reason } = req.body;
+  const application = await TeacherProfile.findUnique({
+    where: { id: applicationId },
   });
 
   if (!application) {
     return next(new AppError(messages.teacher.applicationNotFound, 404));
+  }
+  if (application.approvalStatus !== teacherApprovalStatuses.PENDING) {
+    return next(new AppError(messages.teacher.applicationAlreadyExists, 409, "ALREADY_REVIEWED"));
   }
 
   if (status === teacherApprovalStatuses.APPROVED) {
@@ -410,16 +440,20 @@ export const reviewTeacherApplication = async (req, res, next) => {
   }
 
   const updatedApplication = await prisma.$transaction(async (transaction) => {
+    const reviewedAt = new Date();
     const review = await transaction.teacherProfile.updateMany({
       where: { id: applicationId, approvalStatus: teacherApprovalStatuses.PENDING },
       data: {
         approvalStatus: status,
         reviewedBy: req.authUser.id,
-        reviewedAt: new Date(),
+        reviewedAt,
+        rejectionReason: status === teacherApprovalStatuses.REJECTED ? reason : null,
+        statusHistory: [...application.statusHistory, { status, reason: reason || null, reviewedBy: req.authUser.id, reviewedAt: reviewedAt.toISOString() }],
       },
     });
 
-    if (!review.count) throw new AppError(messages.teacher.applicationNotFound, 404);
+    if (!review.count) throw new AppError(messages.teacher.applicationAlreadyExists, 409, "ALREADY_REVIEWED");
+    await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "teacher_application_reviewed", entityId: applicationId, details: { status, reason: reason || "" } } });
     const updated = await transaction.teacherProfile.findUnique({
       where: { id: applicationId },
       include: { offerings: true },
@@ -480,12 +514,30 @@ export const getPublicTeachers = async (req, res) => {
   const data = teachers.map(({ user, ...profile }) =>
     formatTeacherProfile({ ...profile, userId: user }, true)
   );
+  const summaries = teachers.length ? await prisma.teacherRating.groupBy({
+    by: ["teacherId"],
+    where: { teacherId: { in: teachers.map(({ userId }) => userId) } },
+    _count: { _all: true },
+    _avg: { stars: true },
+  }) : [];
+  const ratings = new Map(summaries.map((summary) => [summary.teacherId, summary]));
+  const items = data.map((profile) => {
+    const summary = ratings.get(profile.userId.id);
+    const ratingCount = summary?._count._all ?? 0;
+    const subjects = [...new Map((profile.offerings || []).map(({ subjectId }) => [subjectId.id, subjectId])).values()];
+    return { id: profile.userId.id, name: profile.userId.name, photoUrl: profile.profileImage?.url ?? null, bioExcerpt: profile.bio, subjects, ratingCount, ratingAverage: ratingCount >= 3 ? Number(summary._avg.stars.toFixed(2)) : null };
+  });
 
   return res.status(200).json({
     message: messages.teacher.fetchedSuccessfully,
     success: true,
     count: total,
     data,
+    items,
+    page,
+    pageSize: limit,
+    total,
+    serverNow: new Date(),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 };
@@ -523,9 +575,12 @@ export const getPublicTeacherProfile = async (req, res, next) => {
   }
 
   const { user, ...profileData } = profile;
+  const summary = await prisma.teacherRating.aggregate({ where: { teacherId: user.id }, _count: { _all: true }, _avg: { stars: true } });
+  const ratingCount = summary._count._all;
   return res.status(200).json({
     message: messages.teacher.fetchedSuccessfully,
     success: true,
-    data: formatTeacherProfile({ ...profileData, userId: user }, true),
+    data: { ...formatTeacherProfile({ ...profileData, userId: user }, true), ratingCount, ratingAverage: ratingCount >= 3 ? Number(summary._avg.stars.toFixed(2)) : null },
+    serverNow: new Date(),
   });
 };

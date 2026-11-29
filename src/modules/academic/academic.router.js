@@ -8,6 +8,7 @@ import {
   createStudyTrack,
   createSubject,
   getAcademicCatalog,
+  getPublicAcademicCatalog,
   getSubjects,
   getSubjectsForTrack,
   getStudyTracks,
@@ -30,7 +31,9 @@ import {
 } from "./academic.validation.js";
 
 const academicRouter = Router();
-const isSuperAdmin = isAuthorized([roles.SUPER_ADMIN]);
+const isSuperAdmin = isAuthorized([roles.ADMIN, roles.SUPER_ADMIN]);
+
+academicRouter.get("/public/catalog", asyncHandler(getPublicAcademicCatalog));
 
 // Return the supported systems, stages, and grade levels.
 academicRouter.get("/catalog", isAuthenticated(), asyncHandler(getAcademicCatalog));

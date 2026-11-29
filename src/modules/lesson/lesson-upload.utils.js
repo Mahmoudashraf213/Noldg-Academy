@@ -24,9 +24,11 @@ export const createLessonUpload = ({ teacherId, courseId, kind, name }) => {
   });
 
   return {
+    method: "form-post",
     url: `https://api.cloudinary.com/v1_1/${process.env.CLOUD_NAME}/${resourceType}/upload`,
     fields: { ...params, api_key: process.env.API_KEY, signature: cloudinary.utils.api_sign_request(params, process.env.API_SECRET) },
     uploadToken,
+    expiresAt: new Date((params.timestamp + 3600) * 1000).toISOString(),
     maxBytes: (kind === "video" ? 256 : 25) * 1024 * 1024,
   };
 };

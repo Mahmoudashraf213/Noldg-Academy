@@ -12,6 +12,7 @@ const videoRetentionMs = 30 * 24 * 60 * 60 * 1000;
 // Calculate lesson availability from its saved time window and the current server time.
 export const isLessonAvailableAt = (lesson, now = new Date()) =>
   lesson.status === lessonStatuses.PUBLISHED &&
+  Boolean(lesson.availableFrom && lesson.availableUntil) &&
   lesson.availableFrom <= now &&
   lesson.availableUntil > now;
 

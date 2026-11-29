@@ -1,6 +1,6 @@
 import joi from "joi";
 import { generalFields } from "../../utils/generalFields.js";
-import { userStatuses } from "../../utils/constant/enum.js";
+import { roles, userStatuses } from "../../utils/constant/enum.js";
 
 // Validate the account identifier in user-specific routes.
 export const userIdSchema = joi.object({
@@ -11,6 +11,10 @@ export const userIdSchema = joi.object({
 export const getUsersSchema = joi.object({
   page: generalFields.page.default(1),
   limit: generalFields.limit.default(20),
+  pageSize: generalFields.limit.optional(),
+  role: joi.string().valid(roles.TEACHER, roles.STUDENT).optional(),
+  status: joi.string().valid(...Object.values(userStatuses)).optional(),
+  q: joi.string().trim().max(255).optional(),
 });
 
 // Validate the account details required to create an admin.
@@ -24,5 +28,6 @@ export const createAdminSchema = joi.object({
 // Accept only supported account status values.
 export const updateUserStatusSchema = joi.object({
   status: joi.string().valid(...Object.values(userStatuses)).required(),
+  reason: joi.string().trim().max(1000).allow("").optional(),
 });
 

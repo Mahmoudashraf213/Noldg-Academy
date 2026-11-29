@@ -4,9 +4,14 @@ import { academicStages, academicSystems } from "../../utils/constant/enum.js";
 
 // Validate filters for listing active academic tracks.
 export const getTracksSchema = joi.object({
-  system: joi.string().valid(...Object.values(academicSystems)).optional(),
-  stage: joi.string().valid(...Object.values(academicStages)).optional(),
+  system: joi.string().valid(...Object.values(academicSystems), "azhar", "egyptian_bacc").optional(),
+  stage: joi.string().valid(...Object.values(academicStages), "prep").optional(),
   isActive: generalFields.isActive.optional(),
+  active: generalFields.isActive.optional(),
+  page: generalFields.page.default(1),
+  pageSize: generalFields.limit.default(20),
+  q: joi.string().trim().max(255).optional(),
+  sort: joi.string().valid("name", "-name", "createdAt", "-createdAt").optional(),
 });
 
 // Validate a study track defined by a system, stage, and grade.
@@ -31,6 +36,11 @@ export const trackIdSchema = joi.object({
 // Validate filters for listing subjects.
 export const getSubjectsSchema = joi.object({
   isActive: generalFields.isActive.optional(),
+  active: generalFields.isActive.optional(),
+  page: generalFields.page.default(1),
+  pageSize: generalFields.limit.default(20),
+  q: joi.string().trim().max(255).optional(),
+  sort: joi.string().valid("name", "-name", "createdAt", "-createdAt").optional(),
 });
 
 // Validate a subject name.

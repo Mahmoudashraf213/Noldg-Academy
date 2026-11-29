@@ -86,7 +86,7 @@ export const getCourseLessons = async (req, res, next) => {
   });
 };
 
-// Create and publish a complete recorded lesson with its video and availability window.
+// Create a draft recorded lesson before publishing its video and availability window.
 export const createLesson = async (req, res, next) => {
   const course = await getTeacherCourse(
     req.authUser._id,
@@ -99,10 +99,6 @@ export const createLesson = async (req, res, next) => {
     return next(new AppError(messages.lesson.liveDisabled, 400));
   }
 
-  if (!req.files?.video?.[0] && !req.body.videoUploadToken) {
-    return next(new AppError(messages.lesson.videoRequired, 400));
-  }
-
   const media = await prepareLessonMedia(req.files, req.body, { teacherId: req.authUser._id, courseId: course.id });
   const { videoUploadToken, attachmentUploadTokens, ...lessonData } = req.body;
   let lesson;
@@ -113,19 +109,13 @@ export const createLesson = async (req, res, next) => {
         data: {
           courseId: course.id,
           ...lessonData,
-          availableFrom: new Date(req.body.availableFrom),
-          availableUntil: new Date(req.body.availableUntil),
-          video: media.video,
+          availableFrom: req.body.availableFrom ? new Date(req.body.availableFrom) : null,
+          availableUntil: req.body.availableUntil ? new Date(req.body.availableUntil) : null,
+          ...(media.video && { video: media.video }),
           attachments: media.attachments,
-          status: lessonStatuses.PUBLISHED,
-          publishedAt: new Date(),
+          status: lessonStatuses.DRAFT,
         },
       });
-      await notifyCourseStudents({
-        courseId: course.id, lessonId: createdLesson.id, isFree: createdLesson.isFree,
-        type: "lesson_published", title: "New lesson published", body: createdLesson.title,
-        entityId: createdLesson.id, eventKey: `lesson_published:${createdLesson.id}`,
-      }, transaction);
       return createdLesson;
     });
   } catch (error) {
@@ -177,6 +167,20 @@ export const updateLesson = async (req, res, next) => {
     updatedLesson = await prisma.$transaction(async (transaction) => {
       await assertLessonUploadsUnused(media, transaction);
       const current = await transaction.lesson.findUnique({ where: { id: lesson.id } });
+      if (current.attachments.length + media.attachments.length > 10) {
+        throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
+      }
+      const now = new Date();
+      if (updatedData.availableFrom && current.availableFrom && current.availableFrom <= now && updatedData.availableFrom.getTime() !== current.availableFrom.getTime()) {
+        throw new AppError(messages.lesson.availabilityWindowInvalid, 409, "WINDOW_START_LOCKED");
+      }
+      if (updatedData.availableUntil && current.availableUntil && updatedData.availableUntil < current.availableUntil) {
+        const access = await transaction.productAccess.findFirst({
+          where: { product: { is: { courseId: current.courseId, OR: [{ type: productTypes.LESSON, lessonId: current.id }, { type: productTypes.PACKAGE }] } } },
+          select: { id: true },
+        });
+        if (access) throw new AppError(messages.lesson.availabilityWindowInvalid, 409, "WINDOW_SHORTEN_FORBIDDEN");
+      }
       const updated = await transaction.lesson.update({ where: { id: lesson.id }, data: { ...updatedData, ...(media.attachments.length && { attachments: [...current.attachments, ...media.attachments] }) } });
       if (req.body.title !== undefined) await transaction.product.updateMany({ where: { type: productTypes.LESSON, lessonId: lesson.id }, data: { name: updated.title } });
       if (media.video && current.video) await queueMediaCleanup(current.video, "video", true, transaction);
@@ -209,29 +213,30 @@ export const updateLessonStatus = async (req, res, next) => {
   if (!lesson) return;
 
   const { status } = req.body;
-  if (status === lessonStatuses.PUBLISHED && !lesson.video) {
-    return next(new AppError(messages.lesson.videoRequired, 400));
-  }
-
   const updatedLesson = await prisma.$transaction(async (transaction) => {
+    const current = await transaction.lesson.findUnique({ where: { id: lesson.id } });
+    if (!current) throw new AppError(messages.lesson.notFound, 404);
+    if (status === lessonStatuses.PUBLISHED && (!current.video?.publicId || !(Number(current.video.duration) > 0) || !current.availableFrom || !current.availableUntil || current.availableUntil <= current.availableFrom || current.availableUntil <= new Date())) {
+      throw new AppError(messages.lesson.videoRequired, 409, "LESSON_NOT_PUBLISHABLE");
+    }
     const updated = await transaction.lesson.update({
       where: { id: lesson.id },
       data: {
         status,
         publishedAt:
           status === lessonStatuses.PUBLISHED
-            ? lesson.publishedAt ?? new Date()
+            ? current.publishedAt ?? new Date()
             : null,
       },
     });
-    if (status !== lesson.status) await notifyCourseStudents({
+    if (status !== current.status) await notifyCourseStudents({
       courseId: updated.courseId, lessonId: updated.id, isFree: updated.isFree,
       type: status === lessonStatuses.PUBLISHED ? "lesson_published" : "lesson_unpublished",
       title: status === lessonStatuses.PUBLISHED ? "Lesson published" : "Lesson unavailable", body: updated.title,
       entityId: updated.id, eventKey: `lesson_status:${updated.id}:${updated.updatedAt.toISOString()}`,
     }, transaction);
     return updated;
-  });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   return res.status(200).json({
     message: messages.lesson.updated,

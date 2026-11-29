@@ -2,7 +2,7 @@ import cors from "cors";
 import { cleanupRequestUploads } from "./middleware/upload-cleanup.js";
 import { rateLimit } from "./middleware/rate-limit.js";
 import { globalErrorHandling } from "./utils/appError.js";
-import { apiSerializer } from "./utils/api-serializer.js";
+import { myLearningRouter, playbackRouter } from "./modules/learning/learning.router.js";
 import {
   academicRouter,
   authRouter,
@@ -25,19 +25,23 @@ import {
   ratingRouter,
   settingsRouter,
   jobsRouter,
+  auditRouter,
 } from "./modules/index.js";
 
 // Register shared middleware and the application's API routers.
 export const bootStrap = (app, express) => {
+  if (process.env.NODE_ENV === "production" && (Buffer.byteLength(process.env.SECRET_KEY || "", "utf8") < 32 || process.env.ACCESS_TOKEN_TTL === "none")) {
+    throw new Error("Production requires a SECRET_KEY of at least 32 bytes and an expiring access token");
+  }
   // parse req
   app.use(express.json({ limit: "100kb", inflate: false }));
   app.use(cleanupRequestUploads);
-  app.use(apiSerializer);
   // cors edit
   const corsOptions = {
-    origin: process.env.CLIENT_ORIGIN || "*",
+    origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean) : false,
     methods: "GET,HEAD,PUT,PATCH,POST,DELETE",
-    credentials: false,
+    credentials: true,
+    exposedHeaders: ["Retry-After"],
   };
   app.use(cors(corsOptions));
   // routes
@@ -55,6 +59,8 @@ export const bootStrap = (app, express) => {
   app.use("/api/entitlements", entitlementRouter);
   app.use("/api/ledger", ledgerRouter);
   app.use("/api/learning", learningRouter);
+  app.use("/api/me", myLearningRouter);
+  app.use("/api/playback", playbackRouter);
   app.use("/api/questions", questionRouter);
   app.use("/api/assessments", assessmentRouter);
   app.use("/api/attempts", attemptRouter);
@@ -63,6 +69,7 @@ export const bootStrap = (app, express) => {
   app.use("/api/ratings", ratingRouter);
   app.use("/api/settings", settingsRouter);
   app.use("/api/jobs", jobsRouter);
+  app.use("/api/audit-logs", auditRouter);
   // global error
   app.use(globalErrorHandling);
 };

@@ -4,7 +4,7 @@ import { Lesson } from "../../../db/index.js";
 import cloudinary from "../../utils/cloud.js";
 import { assertLessonPlaybackAccess, getActivePlaybackSession } from "../learning/learning.utils.js";
 
-const mediaLinkLifetimeSeconds = 60 * 60;
+const mediaLinkLifetimeSeconds = 15 * 60;
 
 // Create a short-lived Cloudinary URL for a protected lesson asset.
 const createLessonMediaUrl = (asset, resourceType, attachment = false, expiresAt) =>
@@ -35,7 +35,7 @@ export const getLessonAccess = async (req, res, next) => {
     message: messages.lesson.accessGranted,
     success: true,
     data: {
-      _id: lesson.id,
+      id: lesson.id,
       playbackSessionId: session.id,
       mediaExpiresAt: new Date(Math.min(session.expiresAt.getTime(), lesson.availableUntil.getTime())),
       courseId: lesson.courseId,

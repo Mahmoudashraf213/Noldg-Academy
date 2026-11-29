@@ -42,18 +42,18 @@ export const lessonIdParamsSchema = joi.object({
 export const createLessonSchema = joi.object({
   ...lessonUploadFields,
   title: generalFields.name.max(150).required(),
-  description: joi.string().trim().max(5000).required(),
+  description: joi.string().trim().max(5000).allow("").default(""),
   type: joi.string().valid(lessonTypes.RECORDED).required(),
   isFree: joi.boolean().default(false),
-  availableFrom: generalFields.dateTime.required(),
-  availableUntil: generalFields.dateTime.required(),
-}).custom(validateAvailabilityWindow).messages(availabilityWindowRule);
+  availableFrom: generalFields.dateTime.optional(),
+  availableUntil: generalFields.dateTime.optional(),
+}).and("availableFrom", "availableUntil").custom((value, helpers) => value.availableFrom ? validateAvailabilityWindow(value, helpers) : value).messages(availabilityWindowRule);
 
 // Validate any editable lesson details and paired availability times.
 export const updateLessonSchema = joi.object({
   ...lessonUploadFields,
   title: generalFields.name.max(150).optional(),
-  description: joi.string().trim().max(5000).optional(),
+  description: joi.string().trim().max(5000).allow("").optional(),
   type: joi.string().valid(...Object.values(lessonTypes)).optional(),
   isFree: joi.boolean().optional(),
   availableFrom: generalFields.dateTime.optional(),

@@ -5,3 +5,8 @@ import { generalFields } from "../../utils/generalFields.js";
 export const courseIdParamsSchema = joi.object({
   courseId: generalFields.objectId.required(),
 });
+
+export const getMyCoursesSchema = joi.object({
+  page: generalFields.page.default(1),
+  pageSize: generalFields.limit.default(20),
+});

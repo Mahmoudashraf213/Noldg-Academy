@@ -7,7 +7,7 @@ export const isValid = (schema, source = "body") => {
   return (req, res, next) => {
     const { error, value } = schema.validate(req[source] ?? {}, { abortEarly: false });
     if (error) {
-      return next(new AppError(messages.error.invalidRequest, 400));
+      return next(new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR", { fields: error.details.map((detail) => ({ path: detail.path.join("."), type: detail.type })) }));
     }
     if (source === "body") {
       req.body = value;

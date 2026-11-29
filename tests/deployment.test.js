@@ -153,10 +153,17 @@ test("JSON lesson creation saves verified media and does not persist upload toke
     } }, response, (error) => { throw error; });
     assert.equal(response.statusCode, 201);
     assert.equal(saved.video.publicId, ticket.fields.public_id);
-    assert.equal(saved.status, "published");
+    assert.equal(saved.status, "draft");
     assert.equal(saved.videoUploadToken, undefined);
     assert.equal(saved.attachmentUploadTokens, undefined);
     assert.deepEqual(saved.attachments, []);
+    await createLesson({ authUser: { _id: "teacher" }, validatedParams: { courseId: "course" }, body: {
+      title: "Draft", description: "", type: "recorded", isFree: false,
+    } }, response, (error) => { throw error; });
+    assert.equal(saved.status, "draft");
+    assert.equal(saved.availableFrom, null);
+    assert.equal(saved.availableUntil, null);
+    assert.equal(saved.video, undefined);
   } finally {
     cloudinary.api.resource = originalResource;
     prisma.teacherProfile.findFirst = originalProfile;

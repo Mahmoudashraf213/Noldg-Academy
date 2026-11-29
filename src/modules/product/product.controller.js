@@ -6,6 +6,7 @@ import {
   Lesson,
   Product,
   TeacherProfile,
+  User,
   prisma,
 } from "../../../db/index.js";
 import {
@@ -13,11 +14,61 @@ import {
   productTypes,
   teacherApprovalStatuses,
   roles,
+  userStatuses,
+  academicStages,
+  academicSystems,
 } from "../../utils/constant/enum.js";
 import {
   calculateProductPricing,
   getPlatformSettings,
 } from "./product.utils.js";
+
+// Show students only active products matching their saved academic track.
+export const getStudentProducts = async (req, res, next) => {
+  const student = await User.findUnique({ where: { id: req.authUser.id }, select: { trackId: true } });
+  if (!student?.trackId) return next(new AppError(messages.academic.studentTrackRequired, 409));
+
+  const { page, limit, subjectId, type } = req.validatedQuery;
+  const where = {
+    isActive: true,
+    ...(type && { type }),
+    course: { is: {
+      trackId: student.trackId,
+      track: { is: { isActive: true, stage: { in: Object.values(academicStages) }, system: { in: Object.values(academicSystems) }, grade: { in: [1, 2, 3] } } },
+      subject: { is: { isActive: true } },
+      ...(subjectId && { subjectId }),
+      teacher: { is: { roles: roles.TEACHER, status: userStatuses.ACTIVE, teacherProfile: { is: { approvalStatus: teacherApprovalStatuses.APPROVED } } } },
+    } },
+    OR: [
+      { type: productTypes.PACKAGE },
+      { type: productTypes.LESSON, lesson: { is: { status: lessonStatuses.PUBLISHED } } },
+    ],
+  };
+  const [products, total] = await Promise.all([
+    Product.findMany({
+      where,
+      include: { course: { include: {
+        track: { select: { id: true, name: true, system: true, stage: true, grade: true } },
+        subject: { select: { id: true, name: true } },
+      } } },
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+    Product.count({ where }),
+  ]);
+  const data = await Promise.all(products.map(async ({ course: { track, subject, ...course }, ...product }) => ({
+    product: { ...product, courseId: { ...course, trackId: track, subjectId: subject } },
+    pricing: await calculateProductPricing(product),
+  })));
+  return res.status(200).json({
+    message: messages.product.fetchedSuccessfully,
+    success: true,
+    count: total,
+    data,
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+  });
+};
 
 // Find an approved teacher-owned course for product management.
 const getTeacherCourse = async (teacherId, courseId, next) => {
@@ -174,10 +225,6 @@ export const getProductPricing = async (req, res, next) => {
   }
 
   const pricing = await calculateProductPricing(product);
-  if (!pricing.isPurchasable) {
-    return next(new AppError(messages.product.noRemainingLessons, 409));
-  }
-
   return res.status(200).json({
     message: messages.product.fetchedSuccessfully,
     success: true,

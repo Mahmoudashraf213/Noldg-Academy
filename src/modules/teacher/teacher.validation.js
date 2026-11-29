@@ -20,6 +20,12 @@ export const teacherApplicationSchema = joi.object({
   offerings: generalFields.offerings.required(),
 });
 
+export const resubmitTeacherApplicationSchema = teacherApplicationSchema.keys({
+  name: generalFields.name.optional(),
+  email: generalFields.email.optional(),
+  phone: generalFields.phone.optional(),
+});
+
 // Parse the teaching declarations sent as JSON in a multipart form.
 export const parseTeacherOfferings = (req, res, next) => {
   if (typeof req.body.offerings !== "string") {
@@ -47,6 +53,8 @@ export const updateTeacherProfileSchema = joi.object({
 export const getTeacherApplicationsSchema = joi.object({
   page: generalFields.page.default(1),
   limit: generalFields.limit.default(20),
+  pageSize: generalFields.limit.optional(),
+  q: joi.string().trim().max(255).optional(),
   status: joi.string().valid(...Object.values(teacherApprovalStatuses)).optional(),
 });
 
@@ -66,6 +74,7 @@ export const reviewTeacherApplicationSchema = joi.object({
     teacherApprovalStatuses.APPROVED,
     teacherApprovalStatuses.REJECTED
   ).required(),
+  reason: joi.string().trim().max(1000).when("status", { is: teacherApprovalStatuses.REJECTED, then: joi.required(), otherwise: joi.optional() }),
 });
 
 // Validate pagination for the public list of teachers.

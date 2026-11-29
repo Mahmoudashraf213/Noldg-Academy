@@ -45,11 +45,11 @@ export const createAdmin = async (req, res, next) => {
   const normalizedEmail = email.trim().toLowerCase();
   const trimmedName = name.trim();
   const userExists = await User.findFirst({
-    where: { OR: [{ email: normalizedEmail }, { name: trimmedName }] },
+    where: { email: normalizedEmail },
   });
 
   if (userExists) {
-    return next(new AppError(messages.user.alreadyExist, 409));
+    return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
   }
 
   const hashedPassword = await bcrypt.hash(password, 10);
@@ -83,9 +83,14 @@ export const createAdmin = async (req, res, next) => {
 // Get a paginated list of user accounts.
 export const getUsers = async (req, res) => {
   const page = req.validatedQuery.page;
-  const limit = req.validatedQuery.limit;
+  const limit = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
   const skip = (page - 1) * limit;
-  const where = { roles: { notIn: [roles.ADMIN, roles.SUPER_ADMIN] } };
+  const { role, status, q } = req.validatedQuery;
+  const where = {
+    roles: role || { notIn: [roles.ADMIN, roles.SUPER_ADMIN] },
+    ...(status && { status }),
+    ...(q && { OR: ["name", "email", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
+  };
   const [users, total] = await Promise.all([
     User.findMany({
       where,
@@ -101,6 +106,10 @@ export const getUsers = async (req, res) => {
     success: true,
     count: total,
     data: users.map(publicUser),
+    items: users.map(publicUser),
+    page,
+    pageSize: limit,
+    total,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 };
@@ -167,6 +176,8 @@ export const updateUserStatus = async (req, res, next) => {
       where: { userId, status: deviceStatuses.ACTIVE },
       data: { status: deviceStatuses.INACTIVE },
     });
+
+    await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "user_status_changed", entityId: userId, details: { from: user.status, to: status, reason: req.body.reason || "" } } });
 
     await fanoutNotification({
       userIds: [userId], managerRoles: notificationManagers,

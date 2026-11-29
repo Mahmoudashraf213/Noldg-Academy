@@ -14,7 +14,8 @@ import {
   updateLessonStatus,
 } from "./lesson.controller.js";
 import { getLessonAccess } from "./lesson-access.controller.js";
-import { lessonAccessQuerySchema } from "../learning/learning.validation.js";
+import { lessonAccessQuerySchema, lessonPlaybackSchema } from "../learning/learning.validation.js";
+import { startLessonPlayback } from "../learning/learning.controller.js";
 import {
   createLessonSchema,
   lessonUploadSchema,
@@ -27,6 +28,8 @@ import {
 const lessonRouter = Router();
 const isTeacher = isAuthorized([roles.TEACHER]);
 const isStudent = isAuthorized([roles.STUDENT]);
+
+lessonRouter.post("/:lessonId/playback", isAuthenticated(), isStudent, isValid(lessonIdParamsSchema, "params"), isValid(lessonPlaybackSchema), asyncHandler(startLessonPlayback));
 
 // Sign direct uploads so large lesson files do not pass through the API host.
 lessonRouter.post(
@@ -58,7 +61,7 @@ lessonRouter.get(
   asyncHandler(getCourseLessons)
 );
 
-// Create and publish a complete recorded lesson; attachments remain optional.
+// Create a draft recorded lesson; media remains optional until publication.
 lessonRouter.post(
   "/courses/:courseId",
   isAuthenticated(),

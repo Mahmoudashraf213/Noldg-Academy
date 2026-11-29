@@ -11,6 +11,7 @@ import {
   roles,
   teacherApprovalStatuses,
   userStatuses,
+  productTypes,
 } from "../../utils/constant/enum.js";
 import { syncTeacherCourses } from "./course.utils.js";
 
@@ -27,18 +28,24 @@ export const getMyCourses = async (req, res, next) => {
 
   await syncTeacherCourses(profile.userId, profile.offerings);
 
-  const courses = await Course.findMany({
-    where: {
+  const { page, pageSize } = req.validatedQuery;
+  const where = {
       teacherId: profile.userId,
       OR: profile.offerings.map(({ trackId, subjectId }) => ({ trackId, subjectId })),
-    },
-    include: { track: true, subject: true },
+  };
+  const [courses, total] = await Promise.all([Course.findMany({
+    where,
+    include: { track: true, subject: true, _count: { select: { lessons: true, products: { where: { type: productTypes.PACKAGE } } } } },
     orderBy: { createdAt: "desc" },
-  });
-  const data = courses.map(({ track, subject, ...course }) => ({
+    skip: (page - 1) * pageSize,
+    take: pageSize,
+  }), Course.count({ where })]);
+  const data = courses.map(({ track, subject, _count, ...course }) => ({
     ...course,
     trackId: track,
     subjectId: subject,
+    lessonCount: _count.lessons,
+    packageCount: _count.products,
   }));
 
   return res.status(200).json({
@@ -46,6 +53,10 @@ export const getMyCourses = async (req, res, next) => {
     success: true,
     count: courses.length,
     data,
+    items: data,
+    page,
+    pageSize,
+    total,
   });
 };
 

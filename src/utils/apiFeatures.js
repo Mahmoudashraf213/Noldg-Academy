@@ -4,7 +4,7 @@ export class ApiFeature {
       this.mongooseQuery = mongooseQuery; 
       this.queryData = queryData; 
     }
-  
+
     /**
      * Handles pagination
      */

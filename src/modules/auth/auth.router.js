@@ -9,9 +9,11 @@ import { asyncHandler } from "../../middleware/asyncHandler.js";
 import {
   loginSchema,
   registerSchema,
+  registerStudentSchema,
   updateUserSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
+  registrationOptionsSchema,
 } from "./auth.validation.js";
 import {
   getUserProfile,
@@ -19,12 +21,19 @@ import {
   logout,
   register,
   updateUserProfile,
+  getRegistrationOptions,
 } from "./auth.controller.js";
 
 const authRouter = Router();
 
+authRouter.get(
+  "/registration-options",
+  isValid(registrationOptionsSchema, "query"),
+  asyncHandler(getRegistrationOptions)
+);
+
 // Close public account creation through an environment setting when needed.
-const allowPublicRegistration = (req, res, next) => {
+export const allowPublicRegistration = (req, res, next) => {
   if (process.env.ALLOW_PUBLIC_REGISTRATION === "false") {
     return next(new AppError(messages.user.registrationClosed, 403));
   }
@@ -33,6 +42,13 @@ const allowPublicRegistration = (req, res, next) => {
 };
 
 // Public authentication routes.
+authRouter.post(
+  "/register/student",
+  rateLimit({ scope: "registration", limit: 5, windowMs: 3600000 }),
+  allowPublicRegistration,
+  isValid(registerStudentSchema),
+  asyncHandler(register)
+);
 authRouter.post(
   "/register",
   rateLimit({ scope: "registration", limit: 5, windowMs: 3600000 }),
@@ -62,6 +78,7 @@ authRouter.post(
 authRouter.post("/logout", isAuthenticated(), asyncHandler(logout));
 
 authRouter.get("/", isAuthenticated(), asyncHandler(getUserProfile));
+authRouter.get("/me", isAuthenticated(), asyncHandler(getUserProfile));
 
 authRouter.put(
   "/update",

@@ -61,6 +61,10 @@ export const assertAssessmentStudentAccess = async (studentId, assessment, trans
     const lesson = await transaction.lesson.findUnique({ where: { id: assessment.lessonId } });
     const requirement = await getWatchRequirement(studentId, lesson, transaction);
     if (!requirement.isMet) throw new AppError(messages.learning.prerequisiteRequired(lesson.requiredWatchPercentage), 403);
+    if (assessment.type === assessmentTypes.QUIZ) {
+      const quizRequirement = await getWatchRequirement(studentId, { prerequisiteLessonId: lesson.id, requiredWatchPercentage: 75 }, transaction);
+      if (!quizRequirement.isMet) throw new AppError(messages.learning.prerequisiteRequired(75), 403, "ASSESSMENT_LOCKED");
+    }
   }
   const requirement = await getWatchRequirement(studentId, {
     prerequisiteLessonId: assessment.watchLessonId,

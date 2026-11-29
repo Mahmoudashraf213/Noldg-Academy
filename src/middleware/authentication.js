@@ -5,22 +5,23 @@ import { Device, User } from "../../db/index.js";
 import { deviceStatuses, userStatuses } from "../utils/constant/enum.js";
 
 // Verify the access token and attach the active account to the request.
-export const isAuthenticated = () => {
+export const isAuthenticated = ({ streamTicket = false } = {}) => {
   return async (req, res, next) => {
 
-    const { token } = req.headers;
+    const authorization = req.headers.authorization;
+    const token = streamTicket ? req.query.ticket : authorization?.match(/^Bearer\s+(.+)$/i)?.[1] || req.headers.token;
 
     if (!token) {
       return next(new AppError(messages.auth.tokenMissing, 401));
     }
 
-    const payload = verifyToken(token);
+    const payload = streamTicket && req.streamAuthPayload ? req.streamAuthPayload : verifyToken(token);
 
     if (payload.message) {
       return next(new AppError(payload.message, 401));
     }
 
-    if (payload.tokenType !== "access") {
+    if (payload.tokenType !== (streamTicket ? "notification_stream" : "access")) {
       return next(new AppError(messages.user.invalidCredentials, 401));
     }
 
@@ -62,7 +63,7 @@ export const isAuthenticated = () => {
       authUser.activeDeviceId !== payload.deviceId ||
       (authUser.activeSessionExpiresAt
         ? authUser.activeSessionExpiresAt <= new Date()
-        : payload.exp !== undefined || process.env.ACCESS_TOKEN_TTL !== "none")
+        : (!streamTicket && payload.exp !== undefined) || process.env.ACCESS_TOKEN_TTL !== "none")
     ) {
       return next(new AppError(messages.auth.deviceIdMismatch, 401));
     }
@@ -80,6 +81,7 @@ export const isAuthenticated = () => {
     }
 
     req.authUser = { ...authUser, _id: authUser.id };
+    if (streamTicket) req.streamAuthPayload = payload;
 
     next();
   };
