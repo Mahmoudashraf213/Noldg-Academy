@@ -18,7 +18,7 @@ const isAccountManager = isAuthorized([roles.ADMIN, roles.SUPER_ADMIN]);
 entitlementRouter.post(
   "/grants",
   isAuthenticated(),
-  isAccountManager,
+  isAuthorized([roles.ADMIN, roles.SUPER_ADMIN, roles.TEACHER]),
   isValid(createGrantSchema),
   asyncHandler(createGrant)
 );

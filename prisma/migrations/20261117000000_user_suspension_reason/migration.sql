@@ -1,0 +1,5 @@
+BEGIN;
+
+ALTER TABLE "users" ADD COLUMN "suspensionReason" VARCHAR(1000);
+
+COMMIT;

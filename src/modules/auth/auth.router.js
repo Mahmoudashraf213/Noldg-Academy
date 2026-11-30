@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { rateLimit, loginAccountKey } from "../../middleware/rate-limit.js";
 import { forgotPassword, resetPassword } from "./password-reset.controller.js";
+import { resendEmailOtp, verifyEmail } from "./email-otp.controller.js";
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
 import { isAuthenticated } from "../../middleware/authentication.js";
@@ -14,6 +15,9 @@ import {
   forgotPasswordSchema,
   resetPasswordSchema,
   registrationOptionsSchema,
+  changePasswordSchema,
+  refreshSessionSchema,
+  verifyEmailSchema,
 } from "./auth.validation.js";
 import {
   getUserProfile,
@@ -22,6 +26,8 @@ import {
   register,
   updateUserProfile,
   getRegistrationOptions,
+  changePassword,
+  refreshSession,
 } from "./auth.controller.js";
 
 const authRouter = Router();
@@ -58,6 +64,9 @@ authRouter.post(
 );
 
 authRouter.post("/login", rateLimit({ scope: "login-ip", limit: 30, windowMs: 900000 }), isValid(loginSchema), rateLimit({ scope: "login-account", limit: 10, windowMs: 900000, key: loginAccountKey }), asyncHandler(login));
+authRouter.post("/refresh", rateLimit({ scope: "refresh-ip", limit: 30, windowMs: 900000 }), isValid(refreshSessionSchema), asyncHandler(refreshSession));
+authRouter.post("/verify-email", rateLimit({ scope: "verify-email-ip", limit: 20, windowMs: 900000 }), isValid(verifyEmailSchema), rateLimit({ scope: "verify-email-account", limit: 10, windowMs: 900000, key: loginAccountKey }), asyncHandler(verifyEmail));
+authRouter.post(["/resend-otp", "/resend-code"], rateLimit({ scope: "resend-email-ip", limit: 10, windowMs: 900000 }), isValid(forgotPasswordSchema), rateLimit({ scope: "resend-email-account", limit: 5, windowMs: 900000, key: loginAccountKey }), asyncHandler(resendEmailOtp));
 
 authRouter.post(
   "/forgot-password",
@@ -76,6 +85,7 @@ authRouter.post(
 
 // Authenticated account routes.
 authRouter.post("/logout", isAuthenticated(), asyncHandler(logout));
+authRouter.patch("/password", isAuthenticated(), isValid(changePasswordSchema), asyncHandler(changePassword));
 
 authRouter.get("/", isAuthenticated(), asyncHandler(getUserProfile));
 authRouter.get("/me", isAuthenticated(), asyncHandler(getUserProfile));

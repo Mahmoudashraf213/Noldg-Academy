@@ -19,6 +19,11 @@ export const getNotifications = async (req, res) => {
   return res.status(200).json({ message: messages.notification.fetchedSuccessfully, success: true, ...inbox });
 };
 
+export const getUnreadCount = async (req, res) => {
+  const count = await prisma.notification.count({ where: { userId: req.authUser.id, readAt: null } });
+  return res.status(200).json({ unreadCount: count });
+};
+
 export const markNotificationRead = async (req, res, next) => {
   const where = { id: req.validatedParams.notificationId, userId: req.authUser.id };
   const notification = await prisma.notification.findFirst({ where, select: { id: true } });

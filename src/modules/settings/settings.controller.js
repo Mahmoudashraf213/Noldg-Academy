@@ -11,6 +11,13 @@ const publicSettingsSelect = {
   paymentInstructions: true,
 };
 
+const adminSettingsSelect = { ...publicSettingsSelect, orderExpiryHours: true, maxOpenOrdersPerStudent: true };
+
+export const getAdminSettings = async (req, res) => {
+  const settings = await prisma.platformSettings.upsert({ where: { settingsKey: "platform" }, update: {}, create: { id: "platform", settingsKey: "platform" }, select: adminSettingsSelect });
+  return res.status(200).json({ message: messages.settings.fetchedSuccessfully, success: true, data: settings });
+};
+
 // Reuse the platform singleton without exposing commission or infrastructure settings.
 export const getSettings = async (req, res) => {
   const settings = await prisma.platformSettings.upsert({
@@ -37,7 +44,7 @@ export const updateSettings = async (req, res) => {
       body: Object.keys(req.body).join(", "), entityId: saved.id,
       eventKey: `settings_updated:${saved.updatedAt.toISOString()}`,
     }, transaction);
-    return Object.fromEntries(Object.keys(publicSettingsSelect).map((key) => [key, saved[key]]));
+    return Object.fromEntries(Object.keys(adminSettingsSelect).map((key) => [key, saved[key]]));
   }, { maxWait: 15000, timeout: 60000 });
   return res.status(200).json({ message: messages.settings.updated, success: true, data: settings });
 };

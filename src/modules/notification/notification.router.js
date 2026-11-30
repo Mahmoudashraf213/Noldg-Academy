@@ -4,6 +4,7 @@ import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import {
   getNotifications,
+  getUnreadCount,
   createStreamTicket,
   markAllNotificationsRead,
   markNotificationRead,
@@ -17,6 +18,8 @@ import {
 const notificationRouter = Router();
 
 notificationRouter.post("/stream-ticket", isAuthenticated(), asyncHandler(createStreamTicket));
+
+notificationRouter.get("/unread-count", isAuthenticated(), asyncHandler(getUnreadCount));
 
 notificationRouter.get(
   "/stream",

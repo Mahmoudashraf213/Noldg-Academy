@@ -8,10 +8,12 @@ test("lesson playback issues a scoped short-lived source and masked watermark", 
   const oldTransaction = prisma.$transaction;
   const oldUrl = cloudinary.utils.private_download_url;
   const now = Date.now();
-  const lesson = { id: "lesson", status: "published", isFree: true, availableFrom: new Date(now - 1000), availableUntil: new Date(now + 3600000), video: { publicId: "private-video", duration: 100, format: "mp4" }, prerequisiteLessonId: null };
+  const lesson = { id: "lesson", courseId: "course", status: "published", isFree: true, availableFrom: new Date(now - 1000), availableUntil: new Date(now + 3600000), video: { publicId: "private-video", duration: 100, format: "mp4" }, prerequisiteLessonId: null };
   try {
     prisma.$transaction = async (callback) => callback({
       lesson: { findUnique: async () => lesson },
+      user: { findUnique: async () => ({ trackId: "track" }) },
+      course: { findUnique: async () => ({ trackId: "track" }) },
       lessonProgress: { upsert: async () => ({ durationSeconds: 100, watchedSeconds: 0, lastPosition: 0 }) },
       playbackSession: { updateMany: async () => ({ count: 0 }), create: async ({ data }) => ({ id: "session", ...data }) },
     });

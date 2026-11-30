@@ -54,7 +54,7 @@ export const resolveLessonUpload = async (token, { teacherId, courseId, kind }) 
   }
   return kind === "video"
     ? { publicId: resource.public_id, format: resource.format, ...(Number.isFinite(resource.duration) && { duration: resource.duration }) }
-    : { publicId: resource.public_id, name: payload.name, format: path.extname(payload.name).slice(1).toLowerCase() };
+    : { publicId: resource.public_id, name: payload.name, format: path.extname(payload.name).slice(1).toLowerCase(), sizeBytes: resource.bytes };
 };
 
 // Support direct JSON uploads alongside the existing multipart flow.

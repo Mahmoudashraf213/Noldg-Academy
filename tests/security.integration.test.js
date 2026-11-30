@@ -14,7 +14,12 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
   let created = false;
   let prisma;
   const originalFetch = globalThis.fetch;
+  const previousEmailConfig = { PASSWORD_RESET_SECRET: process.env.PASSWORD_RESET_SECRET, RESEND_API_KEY: process.env.RESEND_API_KEY, EMAIL_FROM: process.env.EMAIL_FROM, PASSWORD_RESET_CHANNEL: process.env.PASSWORD_RESET_CHANNEL };
   try {
+    process.env.PASSWORD_RESET_SECRET = "integration-test-secret-".repeat(4);
+    process.env.RESEND_API_KEY = "test-key";
+    process.env.EMAIL_FROM = "test@example.com";
+    process.env.PASSWORD_RESET_CHANNEL = "whatsapp";
     await admin.connect();
     await admin.query(`CREATE SCHEMA "${schema}"`);
     created = true;
@@ -32,7 +37,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     const { deliverPasswordResetCode } = await import("../src/modules/auth/password-reset.utils.js");
     const { rateLimit } = await import("../src/middleware/rate-limit.js");
     const cloudinary = (await import("../src/utils/cloud.js")).default;
-    const response = () => ({ status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return body; }, setHeader() {} });
+    const response = () => ({ status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return body; }, setHeader() {}, cookie() {}, clearCookie() {} });
     const next = (error) => { if (error) throw error; };
     const password = await bcrypt.hash("Before123!", 10);
     const createUser = (name, role) => prisma.user.create({ data: { name, email: `${name}@example.com`, phone: "+201012345678", password, roles: role } });
@@ -84,7 +89,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     const supers = await Promise.all([createUser("super-one", "super_admin"), createUser("super-two", "super_admin")]);
 
     await t.test("concurrent suspension cannot remove all active super admins", async () => {
-      const results = await Promise.allSettled(supers.map((user) => updateUserStatus({ authUser: { id: user.id, roles: "super_admin" }, body: { status: "suspended" }, validatedParams: { userId: user.id } }, response(), next)));
+        const results = await Promise.allSettled(supers.map((user) => updateUserStatus({ authUser: { id: user.id, roles: "super_admin" }, body: { status: "suspended", reason: "Security review" }, validatedParams: { userId: user.id } }, response(), next)));
       assert.ok(results.some((result) => result.status === "rejected"));
       assert.ok(await prisma.user.count({ where: { roles: "super_admin", status: "active" } }) >= 1);
     });
@@ -136,6 +141,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     });
 
     const student = await createUser("student", "student");
+    await prisma.user.update({ where: { id: student.id }, data: { trackId: track.id } });
     const manager = await createUser("manager", "admin");
     await t.test("fanout commits to an outbox, delivers, and is idempotent", async () => {
       const event = { courseId: course.id, isFree: true, type: "lesson_published", title: "New lesson", body: "Fixture", entityId: lesson.id, eventKey: "integration:lesson" };
@@ -156,7 +162,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     });
 
     await t.test("fanout persists a cursor and completes audiences larger than one batch", async () => {
-      await prisma.user.createMany({ data: Array.from({ length: 1001 }, (_, index) => ({ name: `bulk-${index}`, email: `bulk-${index}@example.com`, phone: "00000000", password, roles: "student" })) });
+      await prisma.user.createMany({ data: Array.from({ length: 1001 }, (_, index) => ({ name: `bulk-${index}`, email: `bulk-${index}@example.com`, phone: "00000000", password, roles: "student", trackId: track.id })) });
       const event = { courseId: course.id, isFree: true, type: "lesson_published", title: "Batch", body: "Fixture", entityId: lesson.id, eventKey: "integration:large-audience" };
       await prisma.$transaction((transaction) => notifyCourseStudents(event, transaction));
       await processNotificationFanout();
@@ -366,6 +372,9 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     });
   } finally {
     globalThis.fetch = originalFetch;
+    for (const [key, value] of Object.entries(previousEmailConfig)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     if (prisma) await prisma.$disconnect();
     if (created) {
       assert.match(schema, /^noldg_security_test_[a-f0-9]{16}$/);

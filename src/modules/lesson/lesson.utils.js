@@ -1,4 +1,5 @@
 import path from "path";
+import { createHash } from "crypto";
 import { Prisma } from "@prisma/client";
 import { Lesson, prisma } from "../../../db/index.js";
 import { queueMediaCleanup } from "../../utils/media-cleanup.js";
@@ -8,6 +9,8 @@ import { lessonStatuses } from "../../utils/constant/enum.js";
 import { messages } from "../../utils/constant/messages.js";
 
 const videoRetentionMs = 30 * 24 * 60 * 60 * 1000;
+
+export const attachmentId = (attachment) => createHash("sha256").update(attachment.publicId).digest("hex").slice(0, 24);
 
 // Calculate lesson availability from its saved time window and the current server time.
 export const isLessonAvailableAt = (lesson, now = new Date()) =>
@@ -71,6 +74,7 @@ export const uploadLessonMedia = async (files = {}) => {
         name: file.originalname,
         publicId: uploadedAttachment.public_id,
         format: uploadedAttachment.format || path.extname(file.originalname).slice(1).toLowerCase(),
+        sizeBytes: file.size,
       };
       attachments.push(attachment);
       uploadedAssets.push({ asset: attachment, resourceType: "raw" });

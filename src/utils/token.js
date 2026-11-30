@@ -5,7 +5,7 @@ import { messages } from "./constant/messages.js";
 export const generateToken = ({
   payload,
   secretKey = process.env.SECRET_KEY,
-  expiresIn = process.env.ACCESS_TOKEN_TTL || "15m",
+  expiresIn = process.env.ACCESS_TOKEN_TTL || "5h",
 }) => {
   if (!secretKey) {
     throw new Error(messages.auth.secretMissing);

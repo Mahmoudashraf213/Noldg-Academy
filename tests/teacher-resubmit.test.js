@@ -26,7 +26,7 @@ test("rejected teacher can resubmit contact details without losing review histor
       notificationFanout: { upsert: async () => ({}) },
     });
     const res = { status() { return this; }, json(value) { return value; } };
-    const result = await applyAsTeacher({ authUser: { id: "teacher", roles: "teacher", name: "Teacher" }, body }, res, (error) => { if (error) throw error; });
+    const result = await applyAsTeacher({ authUser: { id: "teacher", roles: "teacher", name: "Teacher", email: body.email }, body }, res, (error) => { if (error) throw error; });
     assert.equal(savedUser.email, body.email);
     assert.deepEqual(result.data.statusHistory, history);
     assert.equal(result.data.approvalStatus, "pending");

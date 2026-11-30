@@ -15,6 +15,7 @@ export const getUsersSchema = joi.object({
   role: joi.string().valid(roles.TEACHER, roles.STUDENT).optional(),
   status: joi.string().valid(...Object.values(userStatuses)).optional(),
   q: joi.string().trim().max(255).optional(),
+  trackId: generalFields.objectId.optional(),
 });
 
 // Validate the account details required to create an admin.
@@ -28,6 +29,6 @@ export const createAdminSchema = joi.object({
 // Accept only supported account status values.
 export const updateUserStatusSchema = joi.object({
   status: joi.string().valid(...Object.values(userStatuses)).required(),
-  reason: joi.string().trim().max(1000).allow("").optional(),
+  reason: joi.string().trim().max(1000).when("status", { is: userStatuses.SUSPENDED, then: joi.required(), otherwise: joi.allow("").optional() }),
 });
 

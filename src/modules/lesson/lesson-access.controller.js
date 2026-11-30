@@ -3,6 +3,8 @@ import { messages } from "../../utils/constant/messages.js";
 import { Lesson } from "../../../db/index.js";
 import cloudinary from "../../utils/cloud.js";
 import { assertLessonPlaybackAccess, getActivePlaybackSession } from "../learning/learning.utils.js";
+import { hasLessonAccess } from "./lesson-access.utils.js";
+import { attachmentId } from "./lesson.utils.js";
 
 const mediaLinkLifetimeSeconds = 15 * 60;
 
@@ -14,6 +16,16 @@ const createLessonMediaUrl = (asset, resourceType, attachment = false, expiresAt
     expires_at: Math.min(Math.floor(Date.now() / 1000) + mediaLinkLifetimeSeconds, Math.floor(expiresAt.getTime() / 1000)),
     attachment,
   });
+
+export const downloadLessonAttachment = async (req, res, next) => {
+  const lesson = await Lesson.findUnique({ where: { id: req.validatedParams.lessonId } });
+  if (!lesson) return next(new AppError(messages.lesson.notFound, 404));
+  if (!(await hasLessonAccess(req.authUser.id, lesson))) return next(new AppError(messages.lesson.accessDenied, 403));
+  const attachment = lesson.attachments.find((item) => attachmentId(item) === req.validatedParams.attachmentId);
+  if (!attachment) return next(new AppError(messages.lesson.notFound, 404));
+  const expiresAt = new Date(Math.min(Date.now() + mediaLinkLifetimeSeconds * 1000, lesson.availableUntil.getTime()));
+  return res.status(200).json({ url: createLessonMediaUrl(attachment, "raw", true, expiresAt), expiresAt });
+};
 
 // Return lesson media when it is free or the student has paid or complimentary access.
 export const getLessonAccess = async (req, res, next) => {
@@ -30,6 +42,7 @@ export const getLessonAccess = async (req, res, next) => {
   if (session.lessonId !== lesson.id || session.videoPublicId !== lesson.video.publicId || session.durationSeconds !== Number(lesson.video.duration)) {
     return next(new AppError(messages.learning.videoChanged, 409));
   }
+  const mediaExpiresAt = new Date(Math.min(Date.now() + mediaLinkLifetimeSeconds * 1000, lesson.availableUntil.getTime()));
 
   return res.status(200).json({
     message: messages.lesson.accessGranted,
@@ -37,7 +50,7 @@ export const getLessonAccess = async (req, res, next) => {
     data: {
       id: lesson.id,
       playbackSessionId: session.id,
-      mediaExpiresAt: new Date(Math.min(session.expiresAt.getTime(), lesson.availableUntil.getTime())),
+      mediaExpiresAt,
       courseId: lesson.courseId,
       title: lesson.title,
       description: lesson.description,
@@ -47,13 +60,13 @@ export const getLessonAccess = async (req, res, next) => {
       availableUntil: lesson.availableUntil,
       video: lesson.video
         ? {
-            url: createLessonMediaUrl(lesson.video, "video", false, new Date(Math.min(session.expiresAt.getTime(), lesson.availableUntil.getTime()))),
+            url: createLessonMediaUrl(lesson.video, "video", false, mediaExpiresAt),
             duration: lesson.video.duration,
           }
         : null,
       attachments: lesson.attachments.map((attachment) => ({
         name: attachment.name,
-        url: createLessonMediaUrl(attachment, "raw", true, new Date(Math.min(session.expiresAt.getTime(), lesson.availableUntil.getTime()))),
+        url: createLessonMediaUrl(attachment, "raw", true, mediaExpiresAt),
       })),
     },
   });

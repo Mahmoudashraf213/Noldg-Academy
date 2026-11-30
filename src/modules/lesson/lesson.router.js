@@ -12,8 +12,9 @@ import {
   getCourseLessons,
   updateLesson,
   updateLessonStatus,
+  deleteLessonAttachment,
 } from "./lesson.controller.js";
-import { getLessonAccess } from "./lesson-access.controller.js";
+import { downloadLessonAttachment, getLessonAccess } from "./lesson-access.controller.js";
 import { lessonAccessQuerySchema, lessonPlaybackSchema } from "../learning/learning.validation.js";
 import { startLessonPlayback } from "../learning/learning.controller.js";
 import {
@@ -21,6 +22,7 @@ import {
   lessonUploadSchema,
   lessonCourseParamsSchema,
   lessonIdParamsSchema,
+  lessonAttachmentParamsSchema,
   updateLessonSchema,
   updateLessonStatusSchema,
 } from "./lesson.validation.js";
@@ -28,6 +30,9 @@ import {
 const lessonRouter = Router();
 const isTeacher = isAuthorized([roles.TEACHER]);
 const isStudent = isAuthorized([roles.STUDENT]);
+
+lessonRouter.get("/:lessonId/attachments/:attachmentId/download", isAuthenticated(), isStudent, isValid(lessonAttachmentParamsSchema, "params"), asyncHandler(downloadLessonAttachment));
+lessonRouter.delete("/:lessonId/attachments/:attachmentId", isAuthenticated(), isTeacher, isValid(lessonAttachmentParamsSchema, "params"), asyncHandler(deleteLessonAttachment));
 
 lessonRouter.post("/:lessonId/playback", isAuthenticated(), isStudent, isValid(lessonIdParamsSchema, "params"), isValid(lessonPlaybackSchema), asyncHandler(startLessonPlayback));
 

@@ -6,6 +6,8 @@ export const cleanupSecurityRecords = async () => {
   const retention = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   await prisma.$transaction([
     prisma.securityRateLimit.deleteMany({ where: { expiresAt: { lte: now } } }),
+    prisma.refreshToken.deleteMany({ where: { expiresAt: { lte: now } } }),
+    prisma.emailOtp.deleteMany({ where: { expiresAt: { lte: now } } }),
     prisma.$executeRaw`DELETE FROM "password_resets" WHERE "expiresAt" <= NOW()`,
     prisma.notificationConnection.deleteMany({ where: { expiresAt: { lte: now } } }),
     prisma.notificationFanout.deleteMany({ where: { status: "completed", createdAt: { lt: retention } } }),

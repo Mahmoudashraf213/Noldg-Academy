@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { Lesson, LessonProgress, PlaybackSession, prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
 import cloudinary from "../../utils/cloud.js";
+import { attachmentId } from "../lesson/lesson.utils.js";
 import { messages } from "../../utils/constant/messages.js";
 import { lessonStatuses, productTypes, roles, teacherApprovalStatuses } from "../../utils/constant/enum.js";
 import {
@@ -21,7 +22,7 @@ const studentLessonWhere = (studentId, trackId) => ({
   OR: [
     { isFree: true },
     { product: { is: { accesses: { some: { studentId } } } } },
-    { course: { is: { products: { some: { type: productTypes.PACKAGE, accesses: { some: { studentId } } } } } } },
+    { productLinks: { some: { product: { is: { type: productTypes.PACKAGE, accesses: { some: { studentId } } } } } } },
   ],
 });
 
@@ -30,7 +31,7 @@ const studentLessonSelect = (studentId) => ({
   availableFrom: true, availableUntil: true, video: true, attachments: true,
   progress: { where: { studentId }, select: { videoPublicId: true, durationSeconds: true, watchedSeconds: true, lastPosition: true } },
   course: { select: { teacherId: true, subject: { select: { id: true, name: true } } } },
-  assessments: { where: { type: "quiz", status: "published" }, select: { id: true }, take: 1 },
+  assessments: { where: { type: "quiz", status: "published" }, select: { id: true, opensAt: true, closesAt: true }, take: 1 },
 });
 
 const formatStudentLesson = (lesson, now) => {
@@ -43,8 +44,8 @@ const formatStudentLesson = (lesson, now) => {
     availability: lesson.availableFrom > now ? "upcoming" : lesson.availableUntil <= now ? "ended" : "available",
     access: lesson.isFree ? "free" : "owned",
     progress: { watchedPercent: progress.watchedPercentage, thresholdReached: progress.thresholdReached, lastPositionSeconds: progress.lastPosition },
-    attachments: lesson.attachments.map(({ name, sizeBytes }) => ({ name, sizeBytes: sizeBytes ?? null })),
-    quiz: { available: progress.thresholdReached && lesson.assessments.length > 0, ...(lesson.assessments[0] && { id: lesson.assessments[0].id }) },
+    attachments: lesson.attachments.map((attachment) => ({ id: attachmentId(attachment), name: attachment.name, sizeBytes: attachment.sizeBytes ?? null })),
+    quiz: { available: progress.thresholdReached && lesson.availableFrom <= now && lesson.availableUntil > now && lesson.assessments.length > 0 && (!lesson.assessments[0].opensAt || lesson.assessments[0].opensAt <= now) && (!lesson.assessments[0].closesAt || lesson.assessments[0].closesAt > now), ...(lesson.assessments[0] && { id: lesson.assessments[0].id }) },
   };
 };
 

@@ -10,6 +10,7 @@ import {
   getLedgerEntryById,
   getLedgerReport,
   getTeacherBalances,
+  getMyLedger,
 } from "./ledger.controller.js";
 import {
   createTeacherPayoutSchema,
@@ -21,20 +22,21 @@ import {
 
 const ledgerRouter = Router();
 const isSuperAdmin = isAuthorized([roles.SUPER_ADMIN]);
-const isAccountManager = isAuthorized([roles.ADMIN, roles.SUPER_ADMIN]);
+
+ledgerRouter.get("/my", isAuthenticated(), isAuthorized([roles.TEACHER]), isValid(getLedgerEntriesSchema, "query"), asyncHandler(getMyLedger));
 
 // Account managers record manual payouts and view their own outstanding liabilities.
 ledgerRouter.post(
   "/payouts",
   isAuthenticated(),
-  isAccountManager,
+  isSuperAdmin,
   isValid(createTeacherPayoutSchema),
   asyncHandler(createTeacherPayout)
 );
 ledgerRouter.get(
   "/balances",
   isAuthenticated(),
-  isAccountManager,
+  isSuperAdmin,
   isValid(getLedgerBalancesSchema, "query"),
   asyncHandler(getTeacherBalances)
 );

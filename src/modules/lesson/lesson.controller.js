@@ -18,6 +18,7 @@ import {
 } from "../../utils/constant/enum.js";
 import {
   discardUploadedLessonMedia,
+  attachmentId,
 } from "./lesson.utils.js";
 
 // Find an approved teacher's course before allowing lesson management.
@@ -53,6 +54,20 @@ const getTeacherLesson = async (teacherId, lessonId, next) => {
 
   const course = await getTeacherCourse(teacherId, lesson.courseId, next);
   return course ? lesson : null;
+};
+
+export const deleteLessonAttachment = async (req, res, next) => {
+  const lesson = await getTeacherLesson(req.authUser.id, req.validatedParams.lessonId, next);
+  if (!lesson) return;
+  await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT "id" FROM "lessons" WHERE "id" = ${lesson.id} FOR UPDATE`;
+    const current = await transaction.lesson.findUnique({ where: { id: lesson.id } });
+    const attachment = current?.attachments.find((item) => attachmentId(item) === req.validatedParams.attachmentId);
+    if (!attachment) throw new AppError(messages.lesson.notFound, 404);
+    await transaction.lesson.update({ where: { id: lesson.id }, data: { attachments: current.attachments.filter((item) => attachmentId(item) !== req.validatedParams.attachmentId) } });
+    await queueMediaCleanup(attachment, "raw", true, transaction);
+  });
+  return res.status(200).json({ message: messages.lesson.updated, success: true });
 };
 
 // Authorize the teacher before issuing a direct Cloudinary upload signature.

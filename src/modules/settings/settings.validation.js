@@ -9,6 +9,8 @@ export const updateSettingsSchema = joi.object({
   supportEmail: generalFields.email.max(320).allow("").optional(),
   supportPhone: generalFields.phone.max(64).allow("").optional(),
   paymentInstructions: joi.string().trim().max(5000).allow("").optional(),
+  orderExpiryHours: joi.number().integer().min(1).max(720).optional(),
+  maxOpenOrdersPerStudent: joi.number().integer().min(1).max(100).optional(),
   socialLinks: joi.object({
     facebook: socialLink.optional(),
     instagram: socialLink.optional(),

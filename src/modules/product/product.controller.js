@@ -1,4 +1,5 @@
 import { AppError } from "../../utils/appError.js";
+import { Prisma } from "@prisma/client";
 import { fanoutNotification, notificationManagers, notifyCourseStudents } from "../notification/notification.utils.js";
 import { messages } from "../../utils/constant/messages.js";
 import {
@@ -21,6 +22,7 @@ import {
 import {
   calculateProductPricing,
   getPlatformSettings,
+  publicProductPricing,
 } from "./product.utils.js";
 
 // Show students only active products matching their saved academic track.
@@ -59,7 +61,7 @@ export const getStudentProducts = async (req, res, next) => {
   ]);
   const data = await Promise.all(products.map(async ({ course: { track, subject, ...course }, ...product }) => ({
     product: { ...product, courseId: { ...course, trackId: track, subjectId: subject } },
-    pricing: await calculateProductPricing(product),
+    pricing: publicProductPricing(await calculateProductPricing(product)),
   })));
   return res.status(200).json({
     message: messages.product.fetchedSuccessfully,
@@ -91,6 +93,29 @@ const getTeacherCourse = async (teacherId, courseId, next) => {
   }
 
   return course;
+};
+
+export const updateProductLessons = async (req, res, next) => {
+  const product = await Product.findUnique({ where: { id: req.validatedParams.productId } });
+  if (!product || product.type !== productTypes.PACKAGE) return next(new AppError(messages.product.notFound, 404));
+  if (!(await getTeacherCourse(req.authUser.id, product.courseId, next))) return;
+  const { lessonIds } = req.body;
+  const links = await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT "id" FROM "products" WHERE "id" = ${product.id} FOR UPDATE`;
+    const current = await transaction.product.findUnique({ where: { id: product.id }, include: { lessonLinks: true } });
+    if (!current || current.type !== productTypes.PACKAGE) throw new AppError(messages.product.notFound, 404);
+    if (lessonIds.length > current.announcedLessonCount) throw new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR");
+    const lessons = await transaction.lesson.findMany({ where: { id: { in: lessonIds }, courseId: current.courseId }, select: { id: true } });
+    if (lessons.length !== lessonIds.length) throw new AppError(messages.product.lessonNotFound, 400);
+    const removed = current.lessonLinks.filter(({ lessonId }) => !lessonIds.includes(lessonId)).map(({ lessonId }) => lessonId);
+    if (removed.length && await transaction.productAccess.findFirst({ where: { productId: current.id }, select: { id: true } })) {
+      throw new AppError(messages.error.relatedRecords, 409, "PRODUCT_LESSON_LOCKED");
+    }
+    if (removed.length) await transaction.productLesson.deleteMany({ where: { productId: current.id, lessonId: { in: removed } } });
+    if (lessonIds.length) await transaction.productLesson.createMany({ data: lessonIds.map((lessonId) => ({ productId: current.id, lessonId })), skipDuplicates: true });
+    return transaction.productLesson.findMany({ where: { productId: current.id }, orderBy: { addedAt: "asc" } });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  return res.status(200).json({ message: messages.product.updated, success: true, data: links });
 };
 
 // Create a single-lesson product or a course package with teacher-set pricing.
@@ -158,7 +183,7 @@ export const createProduct = async (req, res, next) => {
   return res.status(201).json({
     message: messages.product.created,
     success: true,
-    data: { product, pricing },
+    data: { product, pricing: publicProductPricing(pricing, true) },
   });
 };
 
@@ -202,7 +227,7 @@ export const getMyProducts = async (req, res, next) => {
           subjectId: subject,
         },
       },
-      pricing: await calculateProductPricing(product),
+      pricing: publicProductPricing(await calculateProductPricing(product), true),
     }))
   );
 
@@ -228,7 +253,7 @@ export const getProductPricing = async (req, res, next) => {
   return res.status(200).json({
     message: messages.product.fetchedSuccessfully,
     success: true,
-    data: { product, pricing },
+    data: { product, pricing: publicProductPricing(pricing) },
   });
 };
 
@@ -252,6 +277,10 @@ export const updateProduct = async (req, res, next) => {
   }
 
   const updatedProduct = await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT "id" FROM "products" WHERE "id" = ${product.id} FOR UPDATE`;
+    if (req.body.announcedLessonCount !== undefined && await transaction.productLesson.count({ where: { productId: product.id } }) > req.body.announcedLessonCount) {
+      throw new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR");
+    }
     const updated = await transaction.product.update({ where: { id: product.id }, data: req.body });
     await notifyCourseStudents({
       courseId: product.courseId, lessonId: product.lessonId, type: "product_updated", title: "Learning product updated", body: updated.name,
@@ -265,7 +294,7 @@ export const updateProduct = async (req, res, next) => {
     success: true,
     data: {
       product: updatedProduct,
-      pricing: await calculateProductPricing(updatedProduct),
+      pricing: publicProductPricing(await calculateProductPricing(updatedProduct), true),
     },
   });
 };

@@ -5,6 +5,8 @@ import { startNotificationFanout } from "./src/modules/notification/notification
 import { startMediaCleanup } from "./src/utils/media-cleanup.js";
 import { startPasswordResetDelivery } from "./src/modules/auth/password-reset.utils.js";
 import { startSecurityCleanup } from "./src/utils/security-cleanup.js";
+import { startEmailOtpDelivery } from "./src/modules/auth/email-otp.utils.js";
+import { startOrderExpiry } from "./src/modules/order/order-expiry.utils.js";
 import { messages } from "./src/utils/constant/messages.js";
 
 // Keep the existing background schedules on a persistent worker host.
@@ -15,7 +17,9 @@ try {
   startNotificationFanout();
   startMediaCleanup();
   startPasswordResetDelivery();
+  startEmailOtpDelivery();
   startSecurityCleanup();
+  startOrderExpiry();
   // The existing timers are unref'd so the worker needs a referenced timer.
   setInterval(() => {}, 60 * 60 * 1000);
 } catch (error) {

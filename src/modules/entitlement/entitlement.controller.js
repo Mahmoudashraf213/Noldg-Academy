@@ -2,15 +2,16 @@ import { ProductAccess, prisma } from "../../../db/index.js";
 import { fanoutNotification, notificationManagers } from "../notification/notification.utils.js";
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
-import { entitlementSources, roles, userStatuses } from "../../utils/constant/enum.js";
+import { entitlementSources, productTypes, roles, teacherApprovalStatuses, userStatuses } from "../../utils/constant/enum.js";
 
 // Grant one lesson or package without creating an order, payment, or commission.
 export const createGrant = async (req, res) => {
   const { studentId, productId, reason } = req.body;
   const entitlement = await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT "id" FROM "products" WHERE "id" = ${productId} FOR UPDATE`;
     const student = await transaction.user.findFirst({
       where: { id: studentId, roles: roles.STUDENT, status: userStatuses.ACTIVE },
-      select: { id: true },
+      select: { id: true, trackId: true },
     });
     if (!student) {
       throw new AppError(messages.order.studentNotActive, 409);
@@ -18,10 +19,13 @@ export const createGrant = async (req, res) => {
 
     const product = await transaction.product.findFirst({
       where: { id: productId, isActive: true },
-      select: { id: true, name: true, course: { select: { teacherId: true } } },
+      select: { id: true, name: true, type: true, course: { select: { teacherId: true, trackId: true, teacher: { select: { status: true, teacherProfile: { select: { approvalStatus: true } } } } } } },
     });
     if (!product) {
       throw new AppError(messages.product.notFound, 404);
+    }
+    if (req.authUser.roles === roles.TEACHER && (product.type !== productTypes.LESSON || product.course.teacherId !== req.authUser.id || product.course.teacher.status !== userStatuses.ACTIVE || product.course.teacher.teacherProfile?.approvalStatus !== teacherApprovalStatuses.APPROVED || student.trackId !== product.course.trackId)) {
+      throw new AppError(messages.user.unauthorized, 403);
     }
 
     const access = await transaction.productAccess.findUnique({
@@ -41,6 +45,7 @@ export const createGrant = async (req, res) => {
         reason,
       },
     });
+    await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "access_granted", entityId: grant.id, details: { studentId, productId, reason } } });
     await fanoutNotification({
       userIds: [studentId, product.course.teacherId], managerRoles: notificationManagers,
       type: "access_granted", title: "Complimentary access granted", body: product.name,

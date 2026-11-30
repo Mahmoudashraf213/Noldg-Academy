@@ -21,13 +21,14 @@ export const fanoutNotification = async ({ userIds = [], managerRoles = [], type
 };
 
 // Exams target package owners; lesson content targets package and lesson owners.
-const courseStudentWhere = ({ courseId, lessonId, packagesOnly = false, isFree = false }) => ({
+const courseStudentWhere = ({ courseId, lessonId, packagesOnly = false, isFree = false, trackId }) => ({
   roles: roles.STUDENT,
   status: userStatuses.ACTIVE,
+  ...(isFree && { trackId: trackId || "" }),
   ...(!isFree && {
     studentProductAccess: { some: { product: { is: {
       courseId,
-      OR: [{ type: productTypes.PACKAGE }, ...(!packagesOnly ? [{ type: productTypes.LESSON, ...(lessonId && { lessonId }) }] : [])],
+      OR: [{ type: productTypes.PACKAGE, ...(lessonId && { lessonLinks: { some: { lessonId } } }) }, ...(!packagesOnly ? [{ type: productTypes.LESSON, ...(lessonId && { lessonId }) }] : [])],
     } } } },
   }),
 });
@@ -45,15 +46,18 @@ export const notifyCourseStudents = async ({ courseId, lessonId, packagesOnly = 
 export const processNotificationFanout = async () => {
   let taskId;
   let attempts = 0;
+  let processed = false;
   try {
     await prisma.$transaction(async (transaction) => {
       const tasks = await transaction.$queryRaw`SELECT "id" FROM "notification_fanouts" WHERE "status" = 'pending' AND "nextAttemptAt" <= NOW() ORDER BY "createdAt" LIMIT 1 FOR UPDATE SKIP LOCKED`;
       if (!tasks.length) return;
       taskId = tasks[0].id;
+      processed = true;
       const task = await transaction.notificationFanout.findUnique({ where: { id: taskId } });
       attempts = task.attempts;
+      const course = task.payload.isFree ? await transaction.course.findUnique({ where: { id: task.payload.courseId }, select: { trackId: true } }) : null;
       const users = await transaction.user.findMany({
-        where: { ...courseStudentWhere(task.payload), ...(task.cursor && { id: { gt: task.cursor } }) },
+        where: { ...courseStudentWhere({ ...task.payload, trackId: course?.trackId }), ...(task.cursor && { id: { gt: task.cursor } }) },
         select: { id: true }, orderBy: { id: "asc" }, take: 500,
       });
       const { type, title, body, entityId, eventKey } = task.payload;
@@ -63,7 +67,9 @@ export const processNotificationFanout = async () => {
   } catch (error) {
     if (taskId) await prisma.notificationFanout.updateMany({ where: { id: taskId, status: "pending" }, data: { attempts: { increment: 1 }, status: attempts >= 9 ? "failed" : "pending", nextAttemptAt: new Date(Date.now() + Math.min(3600000, 5000 * 2 ** attempts)) } }).catch(() => {});
     console.error(messages.notification.fanoutFailed, taskId || "database", error.code || error.name);
+    return false;
   }
+  return processed;
 };
 
 export const startNotificationFanout = () => {

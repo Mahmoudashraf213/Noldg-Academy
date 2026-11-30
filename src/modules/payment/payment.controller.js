@@ -19,9 +19,10 @@ export const submitPayment = async (req, res) => {
     if (order.status !== orderStatuses.PENDING_PAYMENT) {
       throw new AppError(messages.payment.orderNotPayable, 409);
     }
+    if (order.expiresAt && order.expiresAt <= new Date()) throw new AppError(messages.payment.orderNotPayable, 409, "ORDER_EXPIRED");
 
     const submission = await transaction.order.updateMany({
-      where: { id: order.id, status: orderStatuses.PENDING_PAYMENT },
+      where: { id: order.id, status: orderStatuses.PENDING_PAYMENT, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
       data: { status: orderStatuses.PENDING_REVIEW },
     });
     if (!submission.count) {

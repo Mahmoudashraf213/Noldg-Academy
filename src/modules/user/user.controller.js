@@ -85,10 +85,11 @@ export const getUsers = async (req, res) => {
   const page = req.validatedQuery.page;
   const limit = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
   const skip = (page - 1) * limit;
-  const { role, status, q } = req.validatedQuery;
+  const { role, status, q, trackId } = req.validatedQuery;
   const where = {
     roles: role || { notIn: [roles.ADMIN, roles.SUPER_ADMIN] },
     ...(status && { status }),
+    ...(trackId && { trackId }),
     ...(q && { OR: ["name", "email", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
   };
   const [users, total] = await Promise.all([
@@ -114,14 +115,30 @@ export const getUsers = async (req, res) => {
   });
 };
 
+export const getAdmins = async (req, res) => {
+  const page = req.validatedQuery.page;
+  const pageSize = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
+  const where = { roles: { in: [roles.ADMIN, roles.SUPER_ADMIN] } };
+  const [users, total] = await Promise.all([
+    User.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
+    User.count({ where }),
+  ]);
+  return res.status(200).json({ items: users.map(publicUser), page, pageSize, total });
+};
+
 // Get one user's account and profile.
 export const getUserById = async (req, res, next) => {
   const user = await User.findUnique({
     where: { id: req.validatedParams.userId },
+    include: { track: true, devices: true, teacherProfile: { select: { id: true, bio: true, profileImage: true, approvalStatus: true, rejectionReason: true, statusHistory: true } } },
   });
 
   if (!user) {
     return next(new AppError(messages.user.notExist, 404));
+  }
+
+  if (req.authUser.roles === roles.ADMIN && [roles.ADMIN, roles.SUPER_ADMIN].includes(user.roles)) {
+    return next(new AppError(messages.user.unauthorized, 403));
   }
 
   return res.status(200).json({
@@ -142,7 +159,7 @@ export const updateUserStatus = async (req, res, next) => {
   }
 
   // Only a super admin may manage another super admin account.
-  if (user.roles === roles.SUPER_ADMIN && req.authUser.roles !== roles.SUPER_ADMIN) {
+  if (req.authUser.roles !== roles.SUPER_ADMIN && ([roles.ADMIN, roles.SUPER_ADMIN].includes(user.roles) || userId === req.authUser.id)) {
     return next(new AppError(messages.user.unauthorized, 403));
   }
 
@@ -164,6 +181,7 @@ export const updateUserStatus = async (req, res, next) => {
       where: { id: userId, status: user.status },
       data: {
         status,
+        suspensionReason: status === userStatuses.SUSPENDED ? req.body.reason : null,
         sessionVersion: { increment: 1 },
         activeDeviceId: null,
         activeSessionExpiresAt: null,
@@ -176,6 +194,7 @@ export const updateUserStatus = async (req, res, next) => {
       where: { userId, status: deviceStatuses.ACTIVE },
       data: { status: deviceStatuses.INACTIVE },
     });
+    if (status === userStatuses.SUSPENDED) await transaction.playbackSession.updateMany({ where: { studentId: userId, status: "active" }, data: { status: "closed", closedAt: new Date() } });
 
     await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "user_status_changed", entityId: userId, details: { from: user.status, to: status, reason: req.body.reason || "" } } });
 

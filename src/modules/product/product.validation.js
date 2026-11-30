@@ -14,6 +14,10 @@ export const productIdParamsSchema = joi.object({
   productId: generalFields.objectId.required(),
 });
 
+export const updateProductLessonsSchema = joi.object({
+  lessonIds: joi.array().items(generalFields.objectId.required()).unique().max(1000).required(),
+});
+
 // Validate a teacher account identifier in commission management routes.
 export const teacherIdParamsSchema = joi.object({
   teacherId: generalFields.objectId.required(),

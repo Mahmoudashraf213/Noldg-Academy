@@ -5,6 +5,11 @@ import { isLessonAvailableAt } from "./lesson.utils.js";
 // Check the lesson window before allowing a free lesson or a product entitlement.
 export const hasLessonAccess = async (studentId, lesson, now = new Date(), transaction = prisma) => {
   if (!isLessonAvailableAt(lesson, now)) return false;
+  const [student, course] = await Promise.all([
+    transaction.user.findUnique({ where: { id: studentId }, select: { trackId: true } }),
+    transaction.course.findUnique({ where: { id: lesson.courseId }, select: { trackId: true } }),
+  ]);
+  if (!student?.trackId || student.trackId !== course?.trackId) return false;
   if (lesson.isFree) return true;
 
   const products = await transaction.product.findMany({
@@ -12,7 +17,7 @@ export const hasLessonAccess = async (studentId, lesson, now = new Date(), trans
       courseId: lesson.courseId,
       OR: [
         { type: productTypes.LESSON, lessonId: lesson.id },
-        { type: productTypes.PACKAGE },
+        { type: productTypes.PACKAGE, lessonLinks: { some: { lessonId: lesson.id } } },
       ],
     },
     select: { id: true },

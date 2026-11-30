@@ -9,6 +9,8 @@ test("quiz access requires 75 percent of the current video", async () => {
   let progress = { durationSeconds: 100, watchedSeconds: 74.999 };
   const transaction = {
     lesson: { findUnique: async () => lesson },
+    user: { findUnique: async () => ({ trackId: "track" }) },
+    course: { findUnique: async () => ({ trackId: "track" }) },
     lessonProgress: { findUnique: async () => progress },
   };
   await assert.rejects(assertAssessmentStudentAccess("student", assessment, transaction), (error) => error.code === "ASSESSMENT_LOCKED");

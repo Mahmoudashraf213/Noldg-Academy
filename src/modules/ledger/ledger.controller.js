@@ -13,6 +13,20 @@ import {
   ledgerTotalsSql,
 } from "./ledger.utils.js";
 
+export const getMyLedger = async (req, res) => {
+  const teacherId = req.authUser.id;
+  const { page, limit } = req.validatedQuery;
+  const [earnings, payouts, entries, total] = await Promise.all([
+    LedgerEntry.aggregate({ where: { teacherId, type: ledgerEntryTypes.SALE }, _sum: { teacherAmount: true } }),
+    LedgerEntry.aggregate({ where: { teacherId, type: ledgerEntryTypes.TEACHER_PAYOUT }, _sum: { amount: true } }),
+    LedgerEntry.findMany({ where: { teacherId }, select: { id: true, type: true, referenceNumber: true, productName: true, teacherAmount: true, amount: true, occurredAt: true }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], skip: (page - 1) * limit, take: limit }),
+    LedgerEntry.count({ where: { teacherId } }),
+  ]);
+  const earned = new Prisma.Decimal(earnings._sum.teacherAmount ?? 0);
+  const paid = new Prisma.Decimal(payouts._sum.amount ?? 0);
+  return res.status(200).json({ message: messages.ledger.fetchedSuccessfully, success: true, data: { earnings: earned.toFixed(2), payouts: paid.toFixed(2), outstanding: earned.minus(paid).toFixed(2), entries: entries.map(({ amount, teacherAmount, ...entry }) => ({ ...entry, amount: (entry.type === ledgerEntryTypes.SALE ? teacherAmount : amount).toFixed(2) })) }, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+};
+
 // Allow the super admin to inspect immutable financial movements.
 export const getLedgerEntries = async (req, res) => {
   const { page, limit } = req.validatedQuery;

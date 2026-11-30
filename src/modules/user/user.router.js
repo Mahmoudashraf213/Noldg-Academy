@@ -9,6 +9,7 @@ import {
   getMyDevices,
   getUserById,
   getUsers,
+  getAdmins,
   updateUserStatus,
 } from "./user.controller.js";
 import {
@@ -32,6 +33,8 @@ userRouter.post(
 
 // Let an authenticated user list their own registered devices.
 userRouter.get("/devices", isAuthenticated(), asyncHandler(getMyDevices));
+
+userRouter.get("/admins", isAuthenticated(), isAuthorized([roles.SUPER_ADMIN]), isValid(getUsersSchema, "query"), asyncHandler(getAdmins));
 
 // Account managers can browse the paginated account list.
 userRouter.get(

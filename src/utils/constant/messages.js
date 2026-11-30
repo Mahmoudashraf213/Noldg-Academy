@@ -34,7 +34,7 @@ export const messages = {
     auth: {
         whatsappUnavailable: "WhatsApp password recovery is not available yet",
         resetDeliveryFailed: "WhatsApp recovery delivery failed",
-        resetRequested: "If the account is eligible, a recovery code will be sent to its registered WhatsApp number",
+        resetRequested: "If the account is eligible, a recovery code will be sent",
         resetInvalid: "Invalid or expired recovery code",
         passwordReset: "Password reset successfully; log in again",
         tokenMissing: "Authentication token is required",

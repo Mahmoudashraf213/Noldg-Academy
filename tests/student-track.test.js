@@ -6,6 +6,10 @@ import { registerSchema, registrationOptionsSchema } from "../src/modules/auth/a
 import { getStudentProducts } from "../src/modules/product/product.controller.js";
 import { getStudentProductsSchema } from "../src/modules/product/product.validation.js";
 
+process.env.PASSWORD_RESET_SECRET = "unit-test-secret-".repeat(4);
+process.env.RESEND_API_KEY = "test-key";
+process.env.EMAIL_FROM = "test@example.com";
+
 const response = () => ({ status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return body; } });
 const next = (error) => { if (error) throw error; };
 const trackId = "1234567890abcdef12345678";
@@ -39,6 +43,7 @@ test("registration saves the selected active track and rejects unavailable track
       return selected;
     };
     prisma.$transaction = async (callback) => callback({
+      emailOtp: { upsert: async () => ({}) },
       user: {
         create: async ({ data }) => { assert.equal(data.trackId, trackId); return { id: "student", ...data }; },
         findMany: async () => [],

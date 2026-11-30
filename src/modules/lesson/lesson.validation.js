@@ -38,6 +38,11 @@ export const lessonIdParamsSchema = joi.object({
   lessonId: generalFields.objectId.required(),
 });
 
+export const lessonAttachmentParamsSchema = joi.object({
+  lessonId: generalFields.objectId.required(),
+  attachmentId: generalFields.objectId.required(),
+});
+
 // Validate all required details for a new recorded lesson.
 export const createLessonSchema = joi.object({
   ...lessonUploadFields,

@@ -2,9 +2,11 @@ import { OrderNotification, prisma } from "../../../db/index.js";
 import { fanoutNotification, notificationManagers } from "../notification/notification.utils.js";
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
-import { orderStatuses, paymentStatuses, roles, userStatuses } from "../../utils/constant/enum.js";
+import { orderStatuses, paymentStatuses, roles, teacherApprovalStatuses, userStatuses } from "../../utils/constant/enum.js";
+import { calculateProductPricing } from "../product/product.utils.js";
 import { grantProductAccess } from "../lesson/lesson-access.utils.js";
 import { recordOrderSale } from "../ledger/ledger.utils.js";
+import { visibleOrder } from "../order/order.controller.js";
 
 // Finalize a paid order once and grant access in the same database transaction.
 export const reviewOrder = async (req, res) => {
@@ -17,6 +19,8 @@ export const reviewOrder = async (req, res) => {
     if (!order) {
       throw new AppError(messages.order.notExist, 404);
     }
+    if (order.expiresAt && order.expiresAt <= new Date()) throw new AppError(messages.order.paymentRequired, 409, "ORDER_EXPIRED");
+    await transaction.$queryRaw`SELECT "id" FROM "products" WHERE "id" = ${order.productId} FOR UPDATE`;
     if ([orderStatuses.APPROVED, orderStatuses.REJECTED].includes(order.status)) {
       throw new AppError(messages.order.alreadyReviewed, 409);
     }
@@ -25,6 +29,10 @@ export const reviewOrder = async (req, res) => {
     }
 
     if (status === orderStatuses.APPROVED) {
+      const product = await transaction.product.findFirst({ where: { id: order.productId, isActive: true }, include: { course: { select: { teacher: { select: { roles: true, status: true, teacherProfile: { select: { approvalStatus: true } } } } } } } });
+      if (!product || product.course.teacher.roles !== roles.TEACHER || product.course.teacher.status !== userStatuses.ACTIVE || product.course.teacher.teacherProfile?.approvalStatus !== teacherApprovalStatuses.APPROVED || !(await calculateProductPricing(product, new Date(), transaction)).isPurchasable) {
+        throw new AppError(messages.order.notPurchasable, 409);
+      }
       if (order.payment.amount !== order.salePrice) {
         throw new AppError(messages.ledger.paymentMismatch, 409);
       }
@@ -53,7 +61,7 @@ export const reviewOrder = async (req, res) => {
     }
 
     const review = await transaction.order.updateMany({
-      where: { id: order.id, status: orderStatuses.PENDING_REVIEW },
+      where: { id: order.id, status: orderStatuses.PENDING_REVIEW, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
       data: { status },
     });
     if (!review.count) {
@@ -109,7 +117,7 @@ export const reviewOrder = async (req, res) => {
   return res.status(200).json({
     message: status === orderStatuses.APPROVED ? messages.order.approved : messages.order.rejected,
     success: true,
-    data: order,
+    data: visibleOrder(order, req.authUser.roles),
   });
 };
 

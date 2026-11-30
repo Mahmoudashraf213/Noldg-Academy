@@ -7,7 +7,6 @@ export const ratingTeacherParamsSchema = joi.object({
 
 export const saveRatingSchema = joi.object({
   stars: joi.number().integer().min(1).max(5).required(),
-  comment: joi.string().trim().max(500).allow("").optional(),
 });
 
 export const getRatingsSchema = joi.object({

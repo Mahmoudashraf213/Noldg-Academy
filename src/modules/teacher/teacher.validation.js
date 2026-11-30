@@ -12,6 +12,7 @@ export const teacherSignupSchema = joi.object({
   password: generalFields.password.required(),
   bio: generalFields.bio.required(),
   offerings: generalFields.offerings.required(),
+  acceptTerms: joi.boolean().valid(true).required(),
 });
 
 // Validate teaching declarations selected from existing track-subject links.

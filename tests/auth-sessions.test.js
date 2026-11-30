@@ -20,7 +20,7 @@ test("login replaces the previous session without requiring logout", async (t) =
     devices = [];
     process.env.ACCESS_TOKEN_TTL = "none";
   };
-  const response = () => ({ status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return body; } });
+  const response = () => ({ cookie() {}, clearCookie() {}, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return body; } });
   const next = (error) => { if (error) throw error; };
   const matches = (row, where) => Object.entries(where).every(([key, value]) => row[key] === value);
   const authenticate = async (token) => {
@@ -61,6 +61,8 @@ test("login replaces the previous session without requiring logout", async (t) =
           if (existing) Object.assign(existing, update); else devices.push({ ...create });
         },
       },
+      playbackSession: { updateMany: async () => ({ count: 0 }) },
+      refreshToken: { updateMany: async () => ({ count: 0 }), create: async () => ({}) },
     });
 
     await t.test("a new device invalidates an unlimited old token and deactivates the old device", async () => {

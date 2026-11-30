@@ -14,6 +14,7 @@ import {
   updatePlatformCommission,
   updateTeacherCommission,
   updateProduct,
+  updateProductLessons,
 } from "./product.controller.js";
 import {
   createProductSchema,
@@ -23,6 +24,7 @@ import {
   updateCommissionSchema,
   updateTeacherCommissionSchema,
   updateProductSchema,
+  updateProductLessonsSchema,
 } from "./product.validation.js";
 
 const productRouter = Router();
@@ -86,6 +88,14 @@ productRouter.patch(
   isValid(productIdParamsSchema, "params"),
   isValid(updateProductSchema),
   asyncHandler(updateProduct)
+);
+productRouter.put(
+  "/:productId/lessons",
+  isAuthenticated(),
+  isAuthorized([roles.TEACHER]),
+  isValid(productIdParamsSchema, "params"),
+  isValid(updateProductLessonsSchema),
+  asyncHandler(updateProductLessons)
 );
 
 // Show the current product price and commission breakdown.

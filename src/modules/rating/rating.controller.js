@@ -30,7 +30,7 @@ export const saveRating = async (req, res) => {
     if (!purchase) throw new AppError(messages.rating.purchaseRequired, 403);
     const existing = await transaction.teacherRating.findUnique({ where: { studentId_teacherId: { studentId, teacherId } } });
     const stars = req.body.stars;
-    const comment = req.body.comment ?? existing?.comment ?? "";
+    const comment = "";
     if (existing && existing.stars === stars && existing.comment === comment) return existing;
     const saved = await transaction.teacherRating.upsert({
       where: { studentId_teacherId: { studentId, teacherId } },
@@ -59,7 +59,7 @@ export const getTeacherRatings = async (req, res) => {
     const [ratings, summary] = await Promise.all([
       transaction.teacherRating.findMany({
         where,
-        select: { id: true, stars: true, comment: true, createdAt: true, updatedAt: true, student: { select: { name: true } } },
+        select: { id: true, stars: true, createdAt: true, updatedAt: true, student: { select: { name: true } } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (page - 1) * limit,
         take: limit,
@@ -76,4 +76,14 @@ export const getTeacherRatings = async (req, res) => {
     summary: { averageStars: result.averageStars, totalRatings: result.total },
     pagination: { page, limit, total: result.total, pages: Math.ceil(result.total / limit) },
   });
+};
+
+export const getMyTeacherRating = async (req, res) => {
+  const teacherId = req.validatedParams.teacherId;
+  const studentId = req.authUser.id;
+  const [purchase, rating] = await Promise.all([
+    prisma.order.findFirst({ where: { studentId, teacherId, status: orderStatuses.APPROVED }, select: { id: true } }),
+    prisma.teacherRating.findUnique({ where: { studentId_teacherId: { studentId, teacherId } }, select: { id: true, stars: true, createdAt: true, updatedAt: true } }),
+  ]);
+  return res.status(200).json({ message: messages.rating.fetchedSuccessfully, success: true, data: { canRate: Boolean(purchase), myRating: rating } });
 };

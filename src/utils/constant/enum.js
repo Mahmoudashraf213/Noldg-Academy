@@ -62,6 +62,7 @@ export const orderStatuses = {
   PENDING_PAYMENT: "pending_payment",
   PENDING_REVIEW: "pending_review",
   CANCELLED: "cancelled",
+  EXPIRED: "expired",
   APPROVED: "approved",
   REJECTED: "rejected",
 };

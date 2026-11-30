@@ -27,9 +27,10 @@ Check the staged file list before committing. An ignore rule does not remove a s
 3. Leave the output directory unset. `vercel.json` runs `npm run db:generate` to generate the Prisma client on every build.
 4. Before the first deployment, add the variables from `.env.example` under **Settings > Environment Variables**. Local `config/.env` is deliberately excluded.
 5. Set `NEON_DATABASE_URL` to the pooled Neon PostgreSQL connection string. `NEON_DIRECT_URL` is the direct connection used for migrations.
-6. Set strong, independent `SECRET_KEY`, `PASSWORD_RESET_SECRET` (at least 32 bytes), and `CRON_SECRET`. Set `CLIENT_ORIGIN` to the frontend's exact origin, and configure Cloudinary and email credentials.
+6. Set strong, independent `SECRET_KEY`, `PASSWORD_RESET_SECRET` (at least 32 bytes), and `CRON_SECRET`. Set `ACCESS_TOKEN_TTL=5h` until refresh tokens are implemented. Set `CLIENT_ORIGIN` to a comma-separated list of the frontend's exact origins, and configure Cloudinary and email credentials. An absent or shorter production `SECRET_KEY`, or `ACCESS_TOKEN_TTL=none`, prevents startup.
 7. Set `PUPPETEER_SKIP_DOWNLOAD=true` before installing dependencies. The current API does not use Puppeteer; this avoids downloading an unused browser without changing dependencies.
-8. Configure the WhatsApp variables only when enabling WhatsApp password recovery. Enable `WHATSAPP_ENABLED=true` only after the template and credentials are ready.
+8. Password recovery defaults to email. To use the existing WhatsApp recovery channel instead, set `PASSWORD_RESET_CHANNEL=whatsapp` and enable `WHATSAPP_ENABLED=true` only after the template and credentials are ready.
+9. Configure `RESEND_API_KEY` and a verified Resend sender in `EMAIL_FROM` before accepting registrations. Verification codes require a worker or scheduler for `/api/jobs/email-verification`.
 
 Do not include local super-admin bootstrap credentials in Vercel. If needed, create the initial administrator using the existing `db/seedSuperAdmin.js` process locally, then disable bootstrap configuration.
 
@@ -65,9 +66,11 @@ Authorization: Bearer YOUR_CRON_SECRET
 
 | GET route | Original cadence | Work per request |
 | --- | --- | --- |
-| `/api/jobs/recovery` | Every 5 seconds | One pending WhatsApp delivery |
-| `/api/jobs/notifications` | Every 5 seconds | One audience page, up to 500 recipients |
-| `/api/jobs/media` | Every 5 seconds | One detached asset deletion |
+| `/api/jobs/recovery` | Every 5 seconds | Pending password recovery deliveries, up to 100 or 20 seconds |
+| `/api/jobs/email-verification` | Every 5 seconds | Verification emails, up to 100 or 20 seconds |
+| `/api/jobs/order-expiry` | Every minute | Expire pending orders in bounded batches |
+| `/api/jobs/notifications` | Every 5 seconds | Audience pages, up to 100 or 20 seconds |
+| `/api/jobs/media` | Every 5 seconds | Detached assets, up to 100 or 20 seconds |
 | `/api/jobs/attempts` | Every 15 seconds | Expired assessment attempts |
 | `/api/jobs/security` | Every 15 minutes | Expired security records |
 | `/api/jobs/video` | Daily | Expired lesson video retention |

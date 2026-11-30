@@ -6,9 +6,14 @@ import {
 } from "../../../db/index.js";
 import { lessonStatuses, productTypes } from "../../utils/constant/enum.js";
 
+export const publicProductPricing = (pricing, includeTeacherAmount = false) => {
+  const { commissionPercentage, platformAmount, teacherAmount, ...visible } = pricing;
+  return includeTeacherAmount ? { ...visible, teacherAmount } : visible;
+};
+
 // Return the saved platform commission, creating its 20% default when needed.
-export const getPlatformSettings = async () =>
-  PlatformSettings.upsert({
+export const getPlatformSettings = async (transaction) =>
+  (transaction?.platformSettings ?? PlatformSettings).upsert({
     where: { settingsKey: "platform" },
     update: {},
     create: {
@@ -19,13 +24,16 @@ export const getPlatformSettings = async () =>
   });
 
 // Calculate a product's current price and teacher/platform shares.
-export const calculateProductPricing = async (product, now = new Date()) => {
+export const calculateProductPricing = async (product, now = new Date(), transaction) => {
+  const lessons = transaction?.lesson ?? Lesson;
+  const courses = transaction?.course ?? Course;
+  const profiles = transaction?.teacherProfile ?? TeacherProfile;
   let remainingLessonCount = 0;
   let hasPublishedLesson = false;
   let isFreeLesson = false;
 
   if (product.type === productTypes.LESSON) {
-    const lesson = await Lesson.findFirst({
+    const lesson = await lessons.findFirst({
       where: {
         id: product.lessonId,
         courseId: product.courseId,
@@ -38,20 +46,21 @@ export const calculateProductPricing = async (product, now = new Date()) => {
     hasPublishedLesson = Boolean(lesson);
     isFreeLesson = lesson?.isFree === true;
   } else {
-    [remainingLessonCount, hasPublishedLesson] = await Promise.all([
-      Lesson.count({
+    const [expiredLessons, activeLessons] = await Promise.all([
+      lessons.count({
         where: {
-          courseId: product.courseId,
-          status: { not: lessonStatuses.ARCHIVED },
-          availableUntil: { gt: now },
+          productLinks: { some: { productId: product.id } },
+          status: lessonStatuses.PUBLISHED,
+          isFree: false,
+          availableUntil: { lte: now },
         },
       }),
-      Lesson.findFirst({
-        where: { courseId: product.courseId, status: lessonStatuses.PUBLISHED },
-        select: { id: true },
+      lessons.count({
+        where: { productLinks: { some: { productId: product.id } }, status: lessonStatuses.PUBLISHED, isFree: false, availableUntil: { gt: now } },
       }),
     ]);
-    hasPublishedLesson = Boolean(hasPublishedLesson);
+    remainingLessonCount = Math.max(0, Math.min(product.announcedLessonCount, product.announcedLessonCount - expiredLessons));
+    hasPublishedLesson = activeLessons > 0;
   }
 
   const currentPrice =
@@ -61,14 +70,14 @@ export const calculateProductPricing = async (product, now = new Date()) => {
           product.price *
             (remainingLessonCount / product.announcedLessonCount)
         );
-  const course = await Course.findUnique({
+  const course = await courses.findUnique({
     where: { id: product.courseId },
     select: { teacherId: true },
   });
   const [settings, teacherProfile] = await Promise.all([
-    getPlatformSettings(),
+    getPlatformSettings(transaction),
     course
-      ? TeacherProfile.findUnique({
+      ? profiles.findUnique({
           where: { userId: course.teacherId },
           select: { commissionPercentage: true },
         })

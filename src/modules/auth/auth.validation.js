@@ -22,12 +22,11 @@ export const registerStudentSchema = registerSchema.keys({
   acceptTerms: joi.boolean().valid(true).required(),
 });
 
-// Require exactly one login identifier together with the password.
+// Require the account email together with the password.
 export const loginSchema = joi.object({
-  name: generalFields.name.optional(),
-  email: generalFields.email.optional(),
+  email: generalFields.email.required(),
   password: joi.string().custom((value, helpers) => Buffer.byteLength(value, "utf8") <= 72 ? value : helpers.error("any.invalid")).required(),
-}).xor("name", "email");
+});
 
 // Allow profile updates while rejecting an empty update body.
 export const updateUserSchema = joi.object({
@@ -46,3 +45,14 @@ export const resetPasswordSchema = joi.object({
   code: joi.string().pattern(/^\d{6}$/).required(),
   password: generalFields.password.required(),
 });
+
+export const changePasswordSchema = joi.object({
+  currentPassword: joi.string().custom((value, helpers) => Buffer.byteLength(value, "utf8") <= 72 ? value : helpers.error("any.invalid")).required(),
+  newPassword: generalFields.password.required(),
+});
+
+export const refreshSessionSchema = joi.object({
+  refreshToken: joi.string().max(128).optional(),
+});
+
+export const verifyEmailSchema = joi.object({ email: generalFields.email.required(), code: joi.string().pattern(/^\d{6}$/).required() });

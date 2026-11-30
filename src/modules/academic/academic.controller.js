@@ -9,7 +9,7 @@ import { StudyTrack, Subject, TrackSubject } from "../../../db/index.js";
 // Return active tracks and their active subjects before registration.
 export const getPublicAcademicCatalog = async (req, res) => {
   const tracks = await StudyTrack.findMany({
-    where: { isActive: true },
+    where: { isActive: true, NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } } },
     select: {
       id: true, name: true, system: true, stage: true, grade: true,
       trackSubjects: { where: { subject: { isActive: true } }, select: { subject: { select: { id: true, name: true } } } },
@@ -68,6 +68,10 @@ export const getStudyTracks = async (req, res) => {
 // Create a study track from its system, stage, and grade.
 export const createStudyTrack = async (req, res, next) => {
   const { system, stage, grade, name } = req.body;
+
+  if ([academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE].includes(system) && stage !== academicStages.SECONDARY) {
+    return next(new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR"));
+  }
 
   const trackExists = await StudyTrack.findFirst({
     where: { system, stage, grade },

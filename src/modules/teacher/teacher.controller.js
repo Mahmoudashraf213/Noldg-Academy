@@ -6,6 +6,8 @@ import {
   roles,
   teacherApprovalStatuses,
   userStatuses,
+  academicStages,
+  academicSystems,
 } from "../../utils/constant/enum.js";
 import {
   prisma,
@@ -17,6 +19,7 @@ import cloudinary, { deleteCloudImage } from "../../utils/cloud.js";
 import { deleteFile } from "../../utils/file-functions.js";
 import { queueMediaCleanup } from "../../utils/media-cleanup.js";
 import { syncTeacherCourses } from "../course/course.utils.js";
+import { createEmailOtp, requireEmailReverification } from "../auth/email-otp.utils.js";
 
 // Upload a temporary teacher image to Cloudinary and remove its local copy.
 const uploadTeacherImage = async (file) => {
@@ -70,7 +73,7 @@ const validateOfferings = async (offerings) => {
   const links = await TrackSubject.findMany({
     where: {
       OR: offerings.map(({ trackId, subjectId }) => ({ trackId, subjectId })),
-      track: { is: { isActive: true } },
+      track: { is: { isActive: true, NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } } } },
       subject: { is: { isActive: true } },
     },
     select: { trackId: true, subjectId: true },
@@ -117,9 +120,11 @@ export const signupTeacher = async (req, res, next) => {
           password: hashedPassword,
           roles: roles.TEACHER,
           status: userStatuses.ACTIVE,
-          isVerified: true,
+          isVerified: false,
+          termsAcceptedAt: new Date(),
         },
       });
+      await createEmailOtp(user, transaction);
       const application = await transaction.teacherProfile.create({
         data: {
           userId: user.id,
@@ -151,6 +156,9 @@ export const signupTeacher = async (req, res, next) => {
       user: { id: user.id, name: user.name, email: user.email, roles: user.roles },
       application: formatTeacherProfile(application),
     },
+    userId: user.id,
+    applicationStatus: application.approvalStatus,
+    emailVerificationRequired: true,
   });
 };
 
@@ -179,6 +187,7 @@ export const applyAsTeacher = async (req, res, next) => {
   }
 
   const normalizedEmail = req.body.email?.trim().toLowerCase();
+  const emailChanged = Boolean(normalizedEmail && normalizedEmail !== req.authUser.email);
   if (normalizedEmail) {
     const emailExists = await User.findFirst({ where: { email: normalizedEmail, id: { not: req.authUser.id } } });
     if (emailExists) return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
@@ -198,8 +207,12 @@ export const applyAsTeacher = async (req, res, next) => {
         ...(req.body.name && { name: req.body.name.trim() }),
         ...(normalizedEmail && { email: normalizedEmail }),
         ...(req.body.phone && { phone: req.body.phone }),
+        ...(emailChanged && { isVerified: false, sessionVersion: { increment: 1 }, activeDeviceId: null, activeSessionExpiresAt: null }),
       };
-      if (Object.keys(userData).length) await transaction.user.update({ where: { id: req.authUser.id }, data: userData });
+      if (Object.keys(userData).length) {
+        const updatedUser = await transaction.user.update({ where: { id: req.authUser.id }, data: userData });
+        if (emailChanged) await requireEmailReverification(updatedUser, transaction);
+      }
       const updated = await transaction.teacherProfile.update({
         where: { id: existingApplication.id },
         data: {
@@ -234,6 +247,7 @@ export const applyAsTeacher = async (req, res, next) => {
     message: messages.teacher.applicationCreated,
     success: true,
     data: formatTeacherProfile(application),
+    ...(emailChanged && { emailVerificationRequired: true }),
   });
 };
 
@@ -278,6 +292,7 @@ export const updateMyTeacherProfile = async (req, res, next) => {
   }
 
   const normalizedEmail = email?.trim().toLowerCase();
+  const emailChanged = Boolean(normalizedEmail && normalizedEmail !== user.email);
   if (normalizedEmail && normalizedEmail !== user.email) {
     const emailExists = await User.findUnique({ where: { email: normalizedEmail } });
     if (emailExists) {
@@ -292,15 +307,17 @@ export const updateMyTeacherProfile = async (req, res, next) => {
     ...(normalizedEmail && { email: normalizedEmail }),
     ...(normalizedName && { name: normalizedName }),
     ...(phone && { phone }),
+    ...(emailChanged && { isVerified: false, sessionVersion: { increment: 1 }, activeDeviceId: null, activeSessionExpiresAt: null }),
   };
   let updatedProfile;
   try {
     updatedProfile = await prisma.$transaction(async (transaction) => {
       if (Object.keys(userData).length > 0) {
-        await transaction.user.update({
+        const updatedUser = await transaction.user.update({
           where: { id: user.id },
           data: userData,
         });
+        if (emailChanged) await requireEmailReverification(updatedUser, transaction);
       }
 
       const updated = await transaction.teacherProfile.update({
@@ -327,6 +344,7 @@ export const updateMyTeacherProfile = async (req, res, next) => {
     message: messages.teacher.profileUpdated,
     success: true,
     data: formatTeacherProfile(updatedProfile),
+    ...(emailChanged && { emailVerificationRequired: true }),
   });
 };
 
