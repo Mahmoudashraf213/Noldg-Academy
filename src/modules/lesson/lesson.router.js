@@ -10,6 +10,7 @@ import {
   createLesson,
   signLessonUpload,
   getCourseLessons,
+  getTeacherLessonById,
   updateLesson,
   updateLessonStatus,
   deleteLessonAttachment,
@@ -19,6 +20,7 @@ import { lessonAccessQuerySchema, lessonPlaybackSchema } from "../learning/learn
 import { startLessonPlayback } from "../learning/learning.controller.js";
 import {
   createLessonSchema,
+  getCourseLessonsSchema,
   lessonUploadSchema,
   lessonCourseParamsSchema,
   lessonIdParamsSchema,
@@ -63,7 +65,17 @@ lessonRouter.get(
   isAuthenticated(),
   isTeacher,
   isValid(lessonCourseParamsSchema, "params"),
+  isValid(getCourseLessonsSchema, "query"),
   asyncHandler(getCourseLessons)
+);
+
+// Inspect one teacher-owned lesson directly (with startLocked and minimumAllowedEnd).
+lessonRouter.get(
+  "/:lessonId",
+  isAuthenticated(),
+  isTeacher,
+  isValid(lessonIdParamsSchema, "params"),
+  asyncHandler(getTeacherLessonById)
 );
 
 // Create a draft recorded lesson; media remains optional until publication.

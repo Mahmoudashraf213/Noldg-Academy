@@ -36,21 +36,25 @@ export const createLessonUpload = ({ teacherId, courseId, kind, name }) => {
 // Fetch provider metadata instead of accepting client-supplied URLs or asset details.
 export const resolveLessonUpload = async (token, { teacherId, courseId, kind }) => {
   const payload = verifyToken(token);
+  if (payload?.message) {
+    const expired = /expired/i.test(payload.message);
+    throw new AppError(messages.error.invalidRequest, 400, expired ? "UPLOAD_EXPIRED" : "UPLOAD_REJECTED");
+  }
   if (payload.tokenType !== "lesson_upload" || payload.teacherId !== teacherId || payload.courseId !== courseId || payload.kind !== kind) {
-    throw new AppError(messages.error.invalidRequest, 400);
+    throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
   }
   const resourceType = kind === "video" ? "video" : "raw";
   let resource;
   try {
     resource = await cloudinary.api.resource(payload.publicId, { resource_type: resourceType, type: "authenticated", timeout: 10000 });
   } catch (error) {
-    if (error.http_code === 404) throw new AppError(messages.error.invalidRequest, 400);
+    if (error.http_code === 404) throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
     throw error;
   }
   if (resource.public_id !== payload.publicId || resource.resource_type !== resourceType || resource.type !== "authenticated"
     || !Number.isFinite(resource.bytes) || resource.bytes <= 0 || resource.bytes > (kind === "video" ? 256 : 25) * 1024 * 1024
     || (kind === "video" && !["mp4", "webm", "mov"].includes(resource.format))) {
-    throw new AppError(messages.error.invalidRequest, 400);
+    throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
   }
   return kind === "video"
     ? { publicId: resource.public_id, format: resource.format, ...(Number.isFinite(resource.duration) && { duration: resource.duration }) }

@@ -95,6 +95,57 @@ const getTeacherCourse = async (teacherId, courseId, next) => {
   return course;
 };
 
+const formatProduct = (product) => {
+  if (!product) return product;
+  const { lessonLinks, ...rest } = product;
+  if (product.type !== productTypes.PACKAGE) return rest;
+  return {
+    ...rest,
+    lessonIds: Array.isArray(lessonLinks) ? lessonLinks.map(({ lessonId }) => lessonId) : [],
+  };
+};
+
+// Atomically validate and synchronize explicit package lesson links inside a transaction.
+const syncPackageLessons = async (transaction, current, lessonIds) => {
+  if (lessonIds.length > current.announcedLessonCount) {
+    throw new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR");
+  }
+  const lessons = lessonIds.length
+    ? await transaction.lesson.findMany({
+        where: { id: { in: lessonIds }, courseId: current.courseId },
+        select: { id: true },
+      })
+    : [];
+  if (lessons.length !== lessonIds.length) {
+    throw new AppError(messages.product.lessonNotFound, 400);
+  }
+  const existingLinks = Array.isArray(current.lessonLinks) ? current.lessonLinks : [];
+  const removed = existingLinks
+    .filter(({ lessonId }) => !lessonIds.includes(lessonId))
+    .map(({ lessonId }) => lessonId);
+  if (
+    removed.length &&
+    (await transaction.productAccess.findFirst({ where: { productId: current.id }, select: { id: true } }))
+  ) {
+    throw new AppError(messages.error.relatedRecords, 409, "PRODUCT_LESSON_LOCKED");
+  }
+  if (removed.length) {
+    await transaction.productLesson.deleteMany({
+      where: { productId: current.id, lessonId: { in: removed } },
+    });
+  }
+  if (lessonIds.length) {
+    await transaction.productLesson.createMany({
+      data: lessonIds.map((lessonId) => ({ productId: current.id, lessonId })),
+      skipDuplicates: true,
+    });
+  }
+  return transaction.productLesson.findMany({
+    where: { productId: current.id },
+    orderBy: { addedAt: "asc" },
+  });
+};
+
 export const updateProductLessons = async (req, res, next) => {
   const product = await Product.findUnique({ where: { id: req.validatedParams.productId } });
   if (!product || product.type !== productTypes.PACKAGE) return next(new AppError(messages.product.notFound, 404));
@@ -104,23 +155,22 @@ export const updateProductLessons = async (req, res, next) => {
     await transaction.$queryRaw`SELECT "id" FROM "products" WHERE "id" = ${product.id} FOR UPDATE`;
     const current = await transaction.product.findUnique({ where: { id: product.id }, include: { lessonLinks: true } });
     if (!current || current.type !== productTypes.PACKAGE) throw new AppError(messages.product.notFound, 404);
-    if (lessonIds.length > current.announcedLessonCount) throw new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR");
-    const lessons = await transaction.lesson.findMany({ where: { id: { in: lessonIds }, courseId: current.courseId }, select: { id: true } });
-    if (lessons.length !== lessonIds.length) throw new AppError(messages.product.lessonNotFound, 400);
-    const removed = current.lessonLinks.filter(({ lessonId }) => !lessonIds.includes(lessonId)).map(({ lessonId }) => lessonId);
-    if (removed.length && await transaction.productAccess.findFirst({ where: { productId: current.id }, select: { id: true } })) {
-      throw new AppError(messages.error.relatedRecords, 409, "PRODUCT_LESSON_LOCKED");
-    }
-    if (removed.length) await transaction.productLesson.deleteMany({ where: { productId: current.id, lessonId: { in: removed } } });
-    if (lessonIds.length) await transaction.productLesson.createMany({ data: lessonIds.map((lessonId) => ({ productId: current.id, lessonId })), skipDuplicates: true });
-    return transaction.productLesson.findMany({ where: { productId: current.id }, orderBy: { addedAt: "asc" } });
+    return syncPackageLessons(transaction, current, lessonIds);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  return res.status(200).json({ message: messages.product.updated, success: true, data: links });
+  const pricing = await calculateProductPricing(product);
+  return res.status(200).json({
+    message: messages.product.updated,
+    success: true,
+    data: links,
+    lessonIds: links.map(({ lessonId }) => lessonId),
+    product: formatProduct({ ...product, lessonLinks: links }),
+    pricing: publicProductPricing(pricing, true),
+  });
 };
 
 // Create a single-lesson product or a course package with teacher-set pricing.
 export const createProduct = async (req, res, next) => {
-  const { courseId, type, lessonId, name, price, announcedLessonCount } = req.body;
+  const { courseId, type, lessonId, name, price, announcedLessonCount, lessonIds } = req.body;
   const course = await getTeacherCourse(req.authUser.id, courseId, next);
   if (!course) return;
 
@@ -131,12 +181,15 @@ export const createProduct = async (req, res, next) => {
       where: {
         id: lessonId,
         courseId: course.id,
-        status: lessonStatuses.PUBLISHED,
+        status: { in: [lessonStatuses.DRAFT, lessonStatuses.PUBLISHED] },
       },
     });
 
     if (!lesson) {
       return next(new AppError(messages.product.lessonNotFound, 404));
+    }
+    if (lesson.isFree) {
+      return next(new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR"));
     }
 
     const existingProduct = await Product.findFirst({
@@ -152,6 +205,9 @@ export const createProduct = async (req, res, next) => {
   }
 
   if (type === productTypes.PACKAGE) {
+    if (Array.isArray(lessonIds) && lessonIds.length > announcedLessonCount) {
+      return next(new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR"));
+    }
     const existingPackage = await Product.findFirst({
       where: { courseId: course.id, type, name },
       select: { id: true },
@@ -172,18 +228,22 @@ export const createProduct = async (req, res, next) => {
         ...(type === productTypes.PACKAGE && { announcedLessonCount }),
       },
     });
+    let lessonLinks = [];
+    if (type === productTypes.PACKAGE && Array.isArray(lessonIds) && lessonIds.length) {
+      lessonLinks = await syncPackageLessons(transaction, { ...created, lessonLinks: [] }, lessonIds);
+    }
     await notifyCourseStudents({
       courseId: course.id, type: "product_created", title: "New learning product", body: created.name,
       entityId: created.id, eventKey: `product_created:${created.id}`,
     }, transaction);
-    return created;
+    return { ...created, lessonLinks };
   });
   const pricing = await calculateProductPricing(product);
 
   return res.status(201).json({
     message: messages.product.created,
     success: true,
-    data: { product, pricing: publicProductPricing(pricing, true) },
+    data: { product: formatProduct(product), pricing: publicProductPricing(pricing, true) },
   });
 };
 
@@ -208,6 +268,7 @@ export const getMyProducts = async (req, res, next) => {
   const products = await Product.findMany({
     where: { courseId: { in: courseIds } },
     include: {
+      lessonLinks: { select: { lessonId: true }, orderBy: { addedAt: "asc" } },
       course: {
         include: {
           track: { select: { id: true, system: true, stage: true, grade: true, name: true } },
@@ -219,14 +280,14 @@ export const getMyProducts = async (req, res, next) => {
   });
   const data = await Promise.all(
     products.map(async ({ course: { track, subject, ...course }, ...product }) => ({
-      product: {
+      product: formatProduct({
         ...product,
         courseId: {
           ...course,
           trackId: track,
           subjectId: subject,
         },
-      },
+      }),
       pricing: publicProductPricing(await calculateProductPricing(product), true),
     }))
   );
@@ -239,10 +300,11 @@ export const getMyProducts = async (req, res, next) => {
   });
 };
 
-// Return the current price and commission breakdown for an active product.
+// Return the current price breakdown for an active product (never exposing financial shares).
 export const getProductPricing = async (req, res, next) => {
   const product = await Product.findFirst({
     where: { id: req.validatedParams.productId, isActive: true },
+    include: { lessonLinks: { select: { lessonId: true }, orderBy: { addedAt: "asc" } } },
   });
 
   if (!product) {
@@ -253,11 +315,11 @@ export const getProductPricing = async (req, res, next) => {
   return res.status(200).json({
     message: messages.product.fetchedSuccessfully,
     success: true,
-    data: { product, pricing: publicProductPricing(pricing) },
+    data: { product: formatProduct(product), pricing: publicProductPricing(pricing) },
   });
 };
 
-// Update an owned product's name, full price, package size, or active state.
+// Update an owned product's name, full price, package size, linked lessons, or active state.
 export const updateProduct = async (req, res, next) => {
   const product = await Product.findUnique({
     where: { id: req.validatedParams.productId },
@@ -271,29 +333,46 @@ export const updateProduct = async (req, res, next) => {
 
   if (
     product.type === productTypes.LESSON &&
-    req.body.announcedLessonCount !== undefined
+    (req.body.announcedLessonCount !== undefined || req.body.lessonIds !== undefined)
   ) {
-    return next(new AppError(messages.error.invalidRequest, 400));
+    return next(new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR"));
   }
 
+  const { lessonIds, ...productFields } = req.body;
   const updatedProduct = await prisma.$transaction(async (transaction) => {
     await transaction.$queryRaw`SELECT "id" FROM "products" WHERE "id" = ${product.id} FOR UPDATE`;
-    if (req.body.announcedLessonCount !== undefined && await transaction.productLesson.count({ where: { productId: product.id } }) > req.body.announcedLessonCount) {
+    const current = await transaction.product.findUnique({
+      where: { id: product.id },
+      include: { lessonLinks: { orderBy: { addedAt: "asc" } } },
+    });
+    const nextAnnouncedCount = productFields.announcedLessonCount ?? current.announcedLessonCount;
+    const effectiveLessonCount =
+      lessonIds !== undefined ? lessonIds.length : current.lessonLinks.length;
+    if (
+      current.type === productTypes.PACKAGE &&
+      effectiveLessonCount > nextAnnouncedCount
+    ) {
       throw new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR");
     }
-    const updated = await transaction.product.update({ where: { id: product.id }, data: req.body });
+    const updated = Object.keys(productFields).length
+      ? await transaction.product.update({ where: { id: product.id }, data: productFields })
+      : current;
+    const finalLinks =
+      current.type === productTypes.PACKAGE && lessonIds !== undefined
+        ? await syncPackageLessons(transaction, { ...updated, lessonLinks: current.lessonLinks }, lessonIds)
+        : current.lessonLinks;
     await notifyCourseStudents({
       courseId: product.courseId, lessonId: product.lessonId, type: "product_updated", title: "Learning product updated", body: updated.name,
       entityId: updated.id, eventKey: `product_updated:${updated.id}:${updated.updatedAt.toISOString()}`,
     }, transaction);
-    return updated;
-  });
+    return { ...updated, lessonLinks: finalLinks };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   return res.status(200).json({
     message: messages.product.updated,
     success: true,
     data: {
-      product: updatedProduct,
+      product: formatProduct(updatedProduct),
       pricing: publicProductPricing(await calculateProductPricing(updatedProduct), true),
     },
   });
@@ -323,6 +402,17 @@ export const updatePlatformCommission = async (req, res) => {
       },
     });
     const teachers = await transaction.teacherProfile.findMany({ where: { commissionPercentage: null }, select: { userId: true } });
+    if (req.authUser?.id && transaction.auditLog?.create) {
+      await transaction.auditLog.create({
+        data: {
+          actorId: req.authUser.id,
+          action: "platform_commission_updated",
+          entityType: "platform_settings",
+          entityId: updated.id,
+          details: { commissionPercentage: updated.commissionPercentage },
+        },
+      });
+    }
     await fanoutNotification({
       userIds: teachers.map(({ userId }) => userId), managerRoles: [roles.SUPER_ADMIN],
       type: "platform_commission_changed", title: "Platform commission updated", body: `${updated.commissionPercentage}%`,
@@ -380,6 +470,17 @@ export const updateTeacherCommission = async (req, res, next) => {
       where: { id: teacherProfile.id },
       data: { commissionPercentage: req.body.commissionPercentage },
     });
+    if (req.authUser?.id && transaction.auditLog?.create) {
+      await transaction.auditLog.create({
+        data: {
+          actorId: req.authUser.id,
+          action: "teacher_commission_updated",
+          entityType: "teacher_profile",
+          entityId: updated.userId,
+          details: { from: teacherProfile.commissionPercentage, to: updated.commissionPercentage },
+        },
+      });
+    }
     if (teacherProfile.commissionPercentage !== updated.commissionPercentage) await fanoutNotification({
       userIds: [updated.userId], managerRoles: notificationManagers,
       type: "teacher_commission_changed", title: "Teacher commission updated", body: `${updated.commissionPercentage ?? "Platform default"}`,

@@ -33,6 +33,18 @@ export const lessonCourseParamsSchema = joi.object({
   courseId: generalFields.objectId.required(),
 });
 
+// Validate filters and pagination for listing a teacher's lessons in a course.
+export const getCourseLessonsSchema = joi.object({
+  page: generalFields.page.default(1),
+  pageSize: generalFields.limit.default(20),
+  limit: generalFields.limit.optional(),
+  q: joi.string().trim().allow("").max(255).optional(),
+  status: joi.string().valid(...Object.values(lessonStatuses)).optional(),
+  access: joi.string().valid("free", "paid").optional(),
+  availability: joi.string().valid("all", "available", "unavailable").optional(),
+  sort: joi.string().trim().max(64).optional(),
+});
+
 // Validate the lesson identifier in lesson management routes.
 export const lessonIdParamsSchema = joi.object({
   lessonId: generalFields.objectId.required(),

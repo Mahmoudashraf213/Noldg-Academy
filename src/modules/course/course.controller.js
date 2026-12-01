@@ -28,10 +28,22 @@ export const getMyCourses = async (req, res, next) => {
 
   await syncTeacherCourses(profile.userId, profile.offerings);
 
-  const { page, pageSize } = req.validatedQuery;
+  const { page, pageSize, q } = req.validatedQuery;
   const where = {
-      teacherId: profile.userId,
-      OR: profile.offerings.map(({ trackId, subjectId }) => ({ trackId, subjectId })),
+    teacherId: profile.userId,
+    OR: profile.offerings.map(({ trackId, subjectId }) => ({ trackId, subjectId })),
+    ...(q
+      ? {
+          AND: [
+            {
+              OR: [
+                { subject: { is: { name: { contains: q, mode: "insensitive" } } } },
+                { track: { is: { name: { contains: q, mode: "insensitive" } } } },
+              ],
+            },
+          ],
+        }
+      : {}),
   };
   const [courses, total] = await Promise.all([Course.findMany({
     where,
@@ -44,6 +56,7 @@ export const getMyCourses = async (req, res, next) => {
     ...course,
     trackId: track,
     subjectId: subject,
+    status: "active",
     lessonCount: _count.lessons,
     packageCount: _count.products,
   }));

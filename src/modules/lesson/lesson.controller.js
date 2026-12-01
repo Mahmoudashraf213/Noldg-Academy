@@ -56,6 +56,68 @@ const getTeacherLesson = async (teacherId, lessonId, next) => {
   return course ? lesson : null;
 };
 
+// Identify which lessons already have student entitlements (directly or via a linked package).
+const getOwnedLessonIds = async (courseId, lessonIds) => {
+  const owned = new Set();
+  if (!lessonIds.length || !prisma?.productAccess?.findMany) return owned;
+  const accesses = await prisma.productAccess.findMany({
+    where: {
+      product: {
+        is: {
+          courseId,
+          OR: [
+            { type: productTypes.LESSON, lessonId: { in: lessonIds } },
+            { type: productTypes.PACKAGE, lessonLinks: { some: { lessonId: { in: lessonIds } } } },
+          ],
+        },
+      },
+    },
+    select: {
+      product: {
+        select: {
+          type: true,
+          lessonId: true,
+          lessonLinks: { where: { lessonId: { in: lessonIds } }, select: { lessonId: true } },
+        },
+      },
+    },
+  });
+  for (const { product } of accesses) {
+    if (product?.type === productTypes.LESSON && product.lessonId) owned.add(product.lessonId);
+    for (const link of product?.lessonLinks ?? []) owned.add(link.lessonId);
+  }
+  return owned;
+};
+
+const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date()) => {
+  const attachments = (Array.isArray(lesson.attachments) ? lesson.attachments : []).map((item) => ({
+    ...item,
+    ...(item?.publicId ? { id: attachmentId(item) } : {}),
+  }));
+  const startLocked = Boolean(lesson.availableFrom && new Date(lesson.availableFrom) <= now);
+  const minimumAllowedEnd =
+    lesson.availableUntil && ownedIds.has(lesson.id)
+      ? new Date(lesson.availableUntil).toISOString()
+      : undefined;
+  return {
+    ...lesson,
+    attachments,
+    startLocked,
+    ...(minimumAllowedEnd ? { minimumAllowedEnd } : {}),
+  };
+};
+
+export const getTeacherLessonById = async (req, res, next) => {
+  const lesson = await getTeacherLesson(req.authUser.id, req.validatedParams.lessonId, next);
+  if (!lesson) return;
+  const ownedIds = await getOwnedLessonIds(lesson.courseId, [lesson.id]);
+  return res.status(200).json({
+    message: messages.lesson.fetchedSuccessfully,
+    success: true,
+    data: formatLessonForTeacher(lesson, ownedIds),
+  });
+};
+
 export const deleteLessonAttachment = async (req, res, next) => {
   const lesson = await getTeacherLesson(req.authUser.id, req.validatedParams.lessonId, next);
   if (!lesson) return;
@@ -79,7 +141,7 @@ export const signLessonUpload = async (req, res, next) => {
   return res.status(200).json({ message: messages.lesson.uploadReady, success: true, data });
 };
 
-// List lessons in a course owned by the authenticated teacher.
+// List lessons in a course owned by the authenticated teacher with filters and schedule locks.
 export const getCourseLessons = async (req, res, next) => {
   const course = await getTeacherCourse(
     req.authUser._id,
@@ -88,16 +150,52 @@ export const getCourseLessons = async (req, res, next) => {
   );
   if (!course) return;
 
-  const lessons = await Lesson.findMany({
-    where: { courseId: course.id },
-    orderBy: { createdAt: "asc" },
-  });
+  const query = req.validatedQuery || {};
+  const page = query.page ?? 1;
+  const pageSize = query.pageSize ?? query.limit ?? 20;
+  const { q, status, access, availability } = query;
+  const now = new Date();
+
+  const where = {
+    courseId: course.id,
+    ...(status ? { status } : {}),
+    ...(access ? { isFree: access === "free" } : {}),
+    ...(q ? { title: { contains: q, mode: "insensitive" } } : {}),
+    ...(availability === "available"
+      ? { availableFrom: { lte: now }, availableUntil: { gt: now } }
+      : availability === "unavailable"
+        ? {
+            OR: [
+              { availableFrom: null },
+              { availableUntil: null },
+              { availableFrom: { gt: now } },
+              { availableUntil: { lte: now } },
+            ],
+          }
+        : {}),
+  };
+
+  const [lessons, total] = await Promise.all([
+    Lesson.findMany({
+      where,
+      orderBy: { createdAt: "asc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    Lesson.count({ where }),
+  ]);
+  const ownedIds = await getOwnedLessonIds(course.id, lessons.map(({ id }) => id));
+  const formatted = lessons.map((lesson) => formatLessonForTeacher(lesson, ownedIds, now));
 
   return res.status(200).json({
     message: messages.lesson.fetchedSuccessfully,
     success: true,
-    count: lessons.length,
-    data: lessons,
+    count: total,
+    data: formatted,
+    items: formatted,
+    page,
+    pageSize,
+    total,
   });
 };
 
@@ -141,7 +239,7 @@ export const createLesson = async (req, res, next) => {
   return res.status(201).json({
     message: messages.lesson.created,
     success: true,
-    data: lesson,
+    data: formatLessonForTeacher(lesson),
   });
 };
 
@@ -191,7 +289,17 @@ export const updateLesson = async (req, res, next) => {
       }
       if (updatedData.availableUntil && current.availableUntil && updatedData.availableUntil < current.availableUntil) {
         const access = await transaction.productAccess.findFirst({
-          where: { product: { is: { courseId: current.courseId, OR: [{ type: productTypes.LESSON, lessonId: current.id }, { type: productTypes.PACKAGE }] } } },
+          where: {
+            product: {
+              is: {
+                courseId: current.courseId,
+                OR: [
+                  { type: productTypes.LESSON, lessonId: current.id },
+                  { type: productTypes.PACKAGE, lessonLinks: { some: { lessonId: current.id } } },
+                ],
+              },
+            },
+          },
           select: { id: true },
         });
         if (access) throw new AppError(messages.lesson.availabilityWindowInvalid, 409, "WINDOW_SHORTEN_FORBIDDEN");
@@ -211,10 +319,11 @@ export const updateLesson = async (req, res, next) => {
     throw error;
   }
 
+  const ownedIds = await getOwnedLessonIds(updatedLesson.courseId, [updatedLesson.id]);
   return res.status(200).json({
     message: messages.lesson.updated,
     success: true,
-    data: updatedLesson,
+    data: formatLessonForTeacher(updatedLesson, ownedIds),
   });
 };
 
@@ -253,9 +362,10 @@ export const updateLessonStatus = async (req, res, next) => {
     return updated;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
+  const ownedIds = await getOwnedLessonIds(updatedLesson.courseId, [updatedLesson.id]);
   return res.status(200).json({
     message: messages.lesson.updated,
     success: true,
-    data: updatedLesson,
+    data: formatLessonForTeacher(updatedLesson, ownedIds),
   });
 };

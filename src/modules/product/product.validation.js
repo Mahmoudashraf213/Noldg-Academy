@@ -43,13 +43,19 @@ export const createProductSchema = joi.object({
     then: generalFields.lessonCount.required(),
     otherwise: generalFields.lessonCount.forbidden(),
   }),
+  lessonIds: joi.array().items(generalFields.objectId.required()).unique().max(1000).when("type", {
+    is: productTypes.PACKAGE,
+    then: joi.optional(),
+    otherwise: joi.forbidden(),
+  }),
 });
 
-// Validate edits to a product's display name, price, package size, or activity.
+// Validate edits to a product's display name, price, package size, linked lessons, or activity.
 export const updateProductSchema = joi.object({
   name: generalFields.name.optional(),
   price: generalFields.price.optional(),
   announcedLessonCount: generalFields.lessonCount.optional(),
+  lessonIds: joi.array().items(generalFields.objectId.required()).unique().max(1000).optional(),
   isActive: generalFields.isActive.optional(),
 }).min(1);
 
