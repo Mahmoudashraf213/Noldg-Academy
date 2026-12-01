@@ -40,7 +40,7 @@ const studentLessonSelect = (studentId) => ({
       subject: { select: { id: true, name: true } },
     },
   },
-  assessments: { where: { type: "quiz", status: "published" }, select: { id: true, opensAt: true, closesAt: true }, take: 1 },
+  assessments: { where: { type: "quiz", status: "published" }, select: { id: true, opensAt: true, closesAt: true, requiredWatchPercentage: true }, take: 1 },
 });
 
 const attachmentMimeType = (attachment) => {
@@ -54,7 +54,8 @@ const attachmentMimeType = (attachment) => {
 
 const formatStudentLesson = (lesson, now) => {
   const current = lesson.progress.find((item) => item.videoPublicId === lesson.video?.publicId && item.durationSeconds === Number(lesson.video?.duration));
-  const progress = formatLessonProgress(current, lesson);
+  const quizThreshold = lesson.assessments?.[0]?.requiredWatchPercentage ?? 75;
+  const progress = formatLessonProgress(current, lesson, quizThreshold);
   const teacherId = lesson.course.teacher?.id ?? lesson.course.teacherId;
   const teacherName = lesson.course.teacher?.name ?? "";
   const courseId = lesson.course.id ?? lesson.courseId;

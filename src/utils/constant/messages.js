@@ -179,6 +179,13 @@ export const messages = {
         draftOnly: "Assessment content can only be edited before publication",
         published: "Assessment published successfully",
         closed: "Assessment closed successfully",
+        archived: "Assessment archived successfully",
+        locked: "This assessment is locked after the first student attempt",
+        windowInvalid: "Assessment end time must be later than its start time",
+        poolTooSmall: "Random question count exceeds the available question pool",
+        noQuestions: "Select at least one valid question",
+        targetStudentInvalid: "One or more selected students are not enrolled in this course",
+        notTargeted: "You are not assigned to this assessment",
         notOpen: "This assessment is not currently open",
         accessDenied: "The required lesson or package entitlement is missing",
         invalidQuestions: "Select questions from the course teacher's bank",
@@ -193,6 +200,8 @@ export const messages = {
         answersSaved: "Attempt answers saved successfully",
         submitted: "Attempt submitted successfully",
         alreadySubmitted: "This attempt has already been submitted",
+        deadlinePassed: "The attempt deadline has passed",
+        autoSubmitted: "This attempt was automatically submitted after exceeding the allowed tab switches",
         sequenceConflict: "The answer save sequence changed; reload the latest attempt",
         graded: "Essay grades saved successfully",
         notSubmitted: "Submit the attempt before grading",
@@ -201,6 +210,10 @@ export const messages = {
     // Messages returned by the teacher's reusable question bank.
     question: {
         ...generateMessage("Question"),
+        archived: "Question archived successfully",
+        restored: "Question restored successfully",
+        inUse: "Questions used by an assessment cannot be deleted; archive the question instead",
+        invalid: "Question must have 2 to 5 distinct non-empty options and a valid correct answer",
         updateConflict: "The question changed before the update completed; retry the request",
     },
     // Messages returned by learning progress and single playback sessions.

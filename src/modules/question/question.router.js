@@ -4,7 +4,15 @@ import { isAuthorized } from "../../middleware/autheraization.js";
 import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { roles } from "../../utils/constant/enum.js";
-import { createQuestion, deleteQuestion, getQuestionById, getQuestions, updateQuestion } from "./question.controller.js";
+import {
+  archiveQuestion,
+  createQuestion,
+  deleteQuestion,
+  getQuestionById,
+  getQuestions,
+  restoreQuestion,
+  updateQuestion,
+} from "./question.controller.js";
 import {
   createQuestionSchema,
   getMyQuestionsSchema,
@@ -63,6 +71,20 @@ questionRouter.patch(
   isValid(questionIdParamsSchema, "params"),
   isValid(updateQuestionSchema),
   asyncHandler(updateQuestion)
+);
+questionRouter.post(
+  "/:questionId/archive",
+  isAuthenticated(),
+  canManageQuestions,
+  isValid(questionIdParamsSchema, "params"),
+  asyncHandler(archiveQuestion)
+);
+questionRouter.post(
+  "/:questionId/restore",
+  isAuthenticated(),
+  canManageQuestions,
+  isValid(questionIdParamsSchema, "params"),
+  asyncHandler(restoreQuestion)
 );
 questionRouter.delete(
   "/:questionId",

@@ -10,6 +10,7 @@ const publicSettingsSelect = {
   socialLinks: true,
   paymentInstructions: true,
   orderExpiryHours: true,
+  quizUnlockWatchPercentage: true,
 };
 
 const adminSettingsSelect = { ...publicSettingsSelect, maxOpenOrdersPerStudent: true, maxDevicesPerStudent: true };

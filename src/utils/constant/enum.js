@@ -108,6 +108,17 @@ export const questionTypes = {
   ESSAY: "essay",
 };
 
+export const questionStatuses = {
+  ACTIVE: "active",
+  ARCHIVED: "archived",
+};
+
+export const questionDifficulties = {
+  EASY: "easy",
+  MEDIUM: "medium",
+  HARD: "hard",
+};
+
 export const assessmentTypes = {
   QUIZ: "quiz",
   HOMEWORK: "homework",
@@ -118,6 +129,17 @@ export const assessmentStatuses = {
   DRAFT: "draft",
   PUBLISHED: "published",
   CLOSED: "closed",
+  ARCHIVED: "archived",
+};
+
+export const assessmentShowResults = {
+  IMMEDIATE: "immediate",
+  AFTER_CLOSE: "after_close",
+};
+
+export const assessmentTargetModes = {
+  ALL_COURSE_STUDENTS: "all_course_students",
+  SELECTED_STUDENTS: "selected_students",
 };
 
 export const attemptStatuses = {

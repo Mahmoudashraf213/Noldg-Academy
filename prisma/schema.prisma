@@ -424,10 +424,11 @@ model PlatformSettings {
   supportPhone         String   @default("") @db.VarChar(64)
   socialLinks          Json     @default("{}")
   paymentInstructions  String   @default("") @db.Text
-  orderExpiryHours        Int      @default(48)
-  maxOpenOrdersPerStudent Int      @default(3)
-  maxDevicesPerStudent    Int      @default(1)
-  createdAt               DateTime @default(now()) @db.Timestamptz(3)
+  orderExpiryHours          Int      @default(48)
+  maxOpenOrdersPerStudent   Int      @default(3)
+  maxDevicesPerStudent      Int      @default(1)
+  quizUnlockWatchPercentage Int      @default(75)
+  createdAt                 DateTime @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("platform_settings")
@@ -630,9 +631,15 @@ model Question {
   id            String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
   teacherId     String   @db.VarChar(24)
   text          String   @db.Text
+  imageUrl      String?  @db.VarChar(2048)
   type          String   @db.VarChar(32)
   options       Json     @default("[]")
   correctAnswer Json?
+  explanation   String   @default("") @db.Text
+  subjectId     String?  @db.VarChar(24)
+  lessonId      String?  @db.VarChar(24)
+  difficulty    String?  @db.VarChar(16)
+  status        String   @default("active") @db.VarChar(16)
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 
@@ -640,29 +647,37 @@ model Question {
   assessmentQuestions AssessmentQuestion[]
 
   @@index([teacherId, type, createdAt(sort: Desc)])
+  @@index([teacherId, status, difficulty])
   @@map("questions")
 }
 
 model Assessment {
-  id                      String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
-  teacherId               String   @db.VarChar(24)
-  courseId                String   @db.VarChar(24)
-  lessonId                String?  @db.VarChar(24)
-  title                   String   @db.VarChar(150)
-  instructions            String   @default("") @db.Text
-  type                    String   @db.VarChar(32)
-  status                  String   @default("draft") @db.VarChar(32)
-  maxAttempts             Int      @default(1)
+  id                      String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  teacherId               String    @db.VarChar(24)
+  courseId                String    @db.VarChar(24)
+  lessonId                String?   @db.VarChar(24)
+  title                   String    @db.VarChar(150)
+  instructions            String    @default("") @db.Text
+  type                    String    @db.VarChar(32)
+  status                  String    @default("draft") @db.VarChar(32)
+  maxAttempts             Int       @default(1)
   durationMinutes         Int?
   opensAt                 DateTime? @db.Timestamptz(3)
   closesAt                DateTime? @db.Timestamptz(3)
-  watchLessonId           String?  @db.VarChar(24)
-  requiredWatchPercentage Float    @default(100)
+  watchLessonId           String?   @db.VarChar(24)
+  requiredWatchPercentage Float     @default(75)
+  randomCount             Int?
+  shuffle                 Boolean   @default(true)
+  showResults             String    @default("immediate") @db.VarChar(32)
+  maxTabLeaves            Int?
+  targetMode              String    @default("all_course_students") @db.VarChar(32)
+  targetStudentIds        Json      @default("[]")
   totalPoints             Float
   publishedAt             DateTime? @db.Timestamptz(3)
   closedAt                DateTime? @db.Timestamptz(3)
-  createdAt               DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt               DateTime @updatedAt @db.Timestamptz(3)
+  archivedAt              DateTime? @db.Timestamptz(3)
+  createdAt               DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime  @updatedAt @db.Timestamptz(3)
 
   teacher     User @relation(fields: [teacherId], references: [id], onDelete: Restrict)
   course      Course @relation(fields: [courseId], references: [id], onDelete: Restrict)
@@ -678,17 +693,19 @@ model Assessment {
 }
 
 model AssessmentQuestion {
-  id              String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
-  assessmentId    String   @db.VarChar(24)
-  sourceQuestionId String? @db.VarChar(24)
-  position        Int
-  text            String   @db.Text
-  type            String   @db.VarChar(32)
-  options         Json     @default("[]")
-  correctAnswer   Json?
-  points          Float
-  createdAt       DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+  id               String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  assessmentId     String   @db.VarChar(24)
+  sourceQuestionId String?  @db.VarChar(24)
+  position         Int
+  text             String   @db.Text
+  imageUrl         String?  @db.VarChar(2048)
+  type             String   @db.VarChar(32)
+  options          Json     @default("[]")
+  correctAnswer    Json?
+  explanation      String   @default("") @db.Text
+  points           Float
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
 
   assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   source     Question? @relation(fields: [sourceQuestionId], references: [id], onDelete: SetNull)
@@ -699,22 +716,25 @@ model AssessmentQuestion {
 }
 
 model AssessmentAttempt {
-  id            String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
-  assessmentId  String   @db.VarChar(24)
-  studentId     String   @db.VarChar(24)
-  attemptNumber Int
-  status        String   @default("in_progress") @db.VarChar(32)
-  lastSequence  Int      @default(0)
-  totalPoints   Float
-  autoScore     Float    @default(0)
-  score         Float?
-  submissionReason String? @db.VarChar(32)
-  startedAt     DateTime @default(now()) @db.Timestamptz(3)
-  expiresAt     DateTime? @db.Timestamptz(3)
-  submittedAt   DateTime? @db.Timestamptz(3)
-  gradedAt      DateTime? @db.Timestamptz(3)
-  createdAt     DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+  id               String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  assessmentId     String    @db.VarChar(24)
+  studentId        String    @db.VarChar(24)
+  attemptNumber    Int
+  status           String    @default("in_progress") @db.VarChar(32)
+  lastSequence     Int       @default(0)
+  tabLeaves        Int       @default(0)
+  suspicious       Boolean   @default(false)
+  frozenQuestions  Json?
+  totalPoints      Float
+  autoScore        Float     @default(0)
+  score            Float?
+  submissionReason String?   @db.VarChar(32)
+  startedAt        DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt        DateTime? @db.Timestamptz(3)
+  submittedAt      DateTime? @db.Timestamptz(3)
+  gradedAt         DateTime? @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
 
   assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
   student    User @relation(fields: [studentId], references: [id], onDelete: Restrict)
