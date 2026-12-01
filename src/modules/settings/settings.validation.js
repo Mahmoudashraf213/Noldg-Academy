@@ -11,6 +11,7 @@ export const updateSettingsSchema = joi.object({
   paymentInstructions: joi.string().trim().max(5000).allow("").optional(),
   orderExpiryHours: joi.number().integer().min(1).max(720).optional(),
   maxOpenOrdersPerStudent: joi.number().integer().min(1).max(100).optional(),
+  maxDevicesPerStudent: joi.number().integer().min(1).max(10).optional(),
   socialLinks: joi.object({
     facebook: socialLink.optional(),
     instagram: socialLink.optional(),

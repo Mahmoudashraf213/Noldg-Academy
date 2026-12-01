@@ -16,7 +16,7 @@ test("login replaces the previous session without requiring logout", async (t) =
   let user;
   let devices;
   const reset = () => {
-    user = { id: "student", email: "student@example.com", password, status: "active", isVerified: true, sessionVersion: 0, activeDeviceId: null, activeSessionExpiresAt: null };
+    user = { id: "student", phone: "01012345678", password, status: "active", isVerified: true, sessionVersion: 0, activeDeviceId: null, activeSessionExpiresAt: null };
     devices = [];
     process.env.ACCESS_TOKEN_TTL = "none";
   };
@@ -30,7 +30,7 @@ test("login replaces the previous session without requiring logout", async (t) =
   };
   const loginFrom = async (ip, suppliedPassword = "Before123!") => {
     const res = response();
-    await login({ body: { email: user.email, password: suppliedPassword }, ip, get: () => "Test browser" }, res, next);
+    await login({ body: { phone: user.phone, password: suppliedPassword }, ip, get: () => "Test browser" }, res, next);
     assert.equal(res.statusCode, 200);
     return res.body.token;
   };

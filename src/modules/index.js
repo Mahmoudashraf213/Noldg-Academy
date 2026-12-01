@@ -21,5 +21,6 @@ import ratingRouter from "./rating/rating.router.js";
 import settingsRouter from "./settings/settings.router.js";
 import jobsRouter from "./jobs/jobs.router.js";
 import auditRouter from "./audit/audit.router.js";
+import deviceRouter from "./device/device.router.js";
 
-export { academicRouter, authRouter, courseRouter, lessonRouter, productRouter, teacherRouter, userRouter, orderRouter, paymentRouter, orderApprovalRouter, entitlementRouter, ledgerRouter, learningRouter, questionRouter, assessmentRouter, attemptRouter, gradingRouter, notificationRouter, ratingRouter, settingsRouter, jobsRouter, auditRouter };
+export { academicRouter, authRouter, courseRouter, deviceRouter, lessonRouter, productRouter, teacherRouter, userRouter, orderRouter, paymentRouter, orderApprovalRouter, entitlementRouter, ledgerRouter, learningRouter, questionRouter, assessmentRouter, attemptRouter, gradingRouter, notificationRouter, ratingRouter, settingsRouter, jobsRouter, auditRouter };

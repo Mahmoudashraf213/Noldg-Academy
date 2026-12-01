@@ -14,7 +14,7 @@ test("temporary registration bypass creates a verified student without email del
     prisma.studyTrack.findFirst = async () => ({ id: "1234567890abcdef12345678" });
     prisma.$transaction = async (callback) => callback({ user: { create: async ({ data }) => ({ id: "student", ...data }), findMany: async () => [] } });
     const res = { status(code) { this.statusCode = code; return this; }, json(body) { return body; } };
-    const result = await register({ body: { name: "Student", email: "student@example.com", phone: "01012345678", password: "Before123!", trackId: "1234567890abcdef12345678" } }, res, (error) => { if (error) throw error; });
+    const result = await register({ body: { name: "Student", phone: "01012345678", password: "Before123!", trackId: "1234567890abcdef12345678" } }, res, (error) => { if (error) throw error; });
     assert.equal(res.statusCode, 201);
     assert.equal(result.data.isVerified, true);
     assert.equal(result.emailVerificationRequired, false);

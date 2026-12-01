@@ -1,7 +1,6 @@
 import { Router } from "express";
 import { rateLimit, loginAccountKey } from "../../middleware/rate-limit.js";
 import { forgotPassword, resetPassword } from "./password-reset.controller.js";
-import { resendEmailOtp, verifyEmail } from "./email-otp.controller.js";
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
 import { isAuthenticated } from "../../middleware/authentication.js";
@@ -17,7 +16,6 @@ import {
   registrationOptionsSchema,
   changePasswordSchema,
   refreshSessionSchema,
-  verifyEmailSchema,
 } from "./auth.validation.js";
 import {
   getUserProfile,
@@ -27,6 +25,7 @@ import {
   updateUserProfile,
   getRegistrationOptions,
   changePassword,
+  changePasswordWithSession,
   refreshSession,
 } from "./auth.controller.js";
 
@@ -47,7 +46,7 @@ export const allowPublicRegistration = (req, res, next) => {
   next();
 };
 
-// Public authentication routes.
+// Public authentication routes (phone + password; accounts are verified immediately).
 authRouter.post(
   "/register/student",
   rateLimit({ scope: "registration", limit: 5, windowMs: 3600000 }),
@@ -63,11 +62,21 @@ authRouter.post(
   asyncHandler(register)
 );
 
-authRouter.post("/login", rateLimit({ scope: "login-ip", limit: 30, windowMs: 900000 }), isValid(loginSchema), rateLimit({ scope: "login-account", limit: 10, windowMs: 900000, key: loginAccountKey }), asyncHandler(login));
-authRouter.post("/refresh", rateLimit({ scope: "refresh-ip", limit: 30, windowMs: 900000 }), isValid(refreshSessionSchema), asyncHandler(refreshSession));
-authRouter.post("/verify-email", rateLimit({ scope: "verify-email-ip", limit: 20, windowMs: 900000 }), isValid(verifyEmailSchema), rateLimit({ scope: "verify-email-account", limit: 10, windowMs: 900000, key: loginAccountKey }), asyncHandler(verifyEmail));
-authRouter.post(["/resend-otp", "/resend-code"], rateLimit({ scope: "resend-email-ip", limit: 10, windowMs: 900000 }), isValid(forgotPasswordSchema), rateLimit({ scope: "resend-email-account", limit: 5, windowMs: 900000, key: loginAccountKey }), asyncHandler(resendEmailOtp));
+authRouter.post(
+  "/login",
+  rateLimit({ scope: "login-ip", limit: 30, windowMs: 900000 }),
+  isValid(loginSchema),
+  rateLimit({ scope: "login-account", limit: 10, windowMs: 900000, key: loginAccountKey }),
+  asyncHandler(login)
+);
+authRouter.post(
+  "/refresh",
+  rateLimit({ scope: "refresh-ip", limit: 30, windowMs: 900000 }),
+  isValid(refreshSessionSchema),
+  asyncHandler(refreshSession)
+);
 
+// WhatsApp-only password recovery routes.
 authRouter.post(
   "/forgot-password",
   rateLimit({ scope: "forgot-ip", limit: 10, windowMs: 900000 }),
@@ -85,16 +94,13 @@ authRouter.post(
 
 // Authenticated account routes.
 authRouter.post("/logout", isAuthenticated(), asyncHandler(logout));
+authRouter.post("/change-password", isAuthenticated(), isValid(changePasswordSchema), asyncHandler(changePasswordWithSession));
 authRouter.patch("/password", isAuthenticated(), isValid(changePasswordSchema), asyncHandler(changePassword));
 
 authRouter.get("/", isAuthenticated(), asyncHandler(getUserProfile));
 authRouter.get("/me", isAuthenticated(), asyncHandler(getUserProfile));
 
-authRouter.put(
-  "/update",
-  isAuthenticated(),
-  isValid(updateUserSchema),
-  asyncHandler(updateUserProfile)
-);
+authRouter.patch("/me", isAuthenticated(), isValid(updateUserSchema), asyncHandler(updateUserProfile));
+authRouter.put("/update", isAuthenticated(), isValid(updateUserSchema), asyncHandler(updateUserProfile));
 
 export default authRouter;

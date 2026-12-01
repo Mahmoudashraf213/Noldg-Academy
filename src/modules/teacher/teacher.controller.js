@@ -19,7 +19,7 @@ import cloudinary, { deleteCloudImage } from "../../utils/cloud.js";
 import { deleteFile } from "../../utils/file-functions.js";
 import { queueMediaCleanup } from "../../utils/media-cleanup.js";
 import { syncTeacherCourses } from "../course/course.utils.js";
-import { createEmailOtp, requireEmailReverification } from "../auth/email-otp.utils.js";
+import { normalizePhone } from "../../utils/phone.js";
 
 // Upload a temporary teacher image to Cloudinary and remove its local copy.
 const uploadTeacherImage = async (file) => {
@@ -89,22 +89,22 @@ const validateOfferings = async (offerings) => {
   return { value: offerings };
 };
 
-// Create a teacher account and submit its profile for approval.
+// Create a teacher account (phone-only, auto-verified) and submit its profile for approval.
 export const signupTeacher = async (req, res, next) => {
-  const { name, email, phone, password, bio, offerings } = req.body;
+  const { name, phone, password, bio, offerings } = req.body;
   const validation = await validateOfferings(offerings);
   if (validation.error) {
     return next(new AppError(validation.error, 400));
   }
 
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedPhone = normalizePhone(phone);
   const trimmedName = name.trim();
   const userExists = await User.findFirst({
-    where: { email: normalizedEmail },
+    where: { phone: normalizedPhone },
   });
 
   if (userExists) {
-    return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
+    return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
   }
 
   const profileImage = req.file ? await uploadTeacherImage(req.file) : null;
@@ -115,16 +115,14 @@ export const signupTeacher = async (req, res, next) => {
       const user = await transaction.user.create({
         data: {
           name: trimmedName,
-          email: normalizedEmail,
-          phone,
+          phone: normalizedPhone,
           password: hashedPassword,
           roles: roles.TEACHER,
           status: userStatuses.ACTIVE,
-          isVerified: false,
+          isVerified: true,
           termsAcceptedAt: new Date(),
         },
       });
-      await createEmailOtp(user, transaction);
       const application = await transaction.teacherProfile.create({
         data: {
           userId: user.id,
@@ -153,12 +151,12 @@ export const signupTeacher = async (req, res, next) => {
     message: messages.teacher.signupCreated,
     success: true,
     data: {
-      user: { id: user.id, name: user.name, email: user.email, roles: user.roles },
+      user: { id: user.id, name: user.name, phone: user.phone, roles: user.roles },
       application: formatTeacherProfile(application),
     },
     userId: user.id,
     applicationStatus: application.approvalStatus,
-    emailVerificationRequired: true,
+    emailVerificationRequired: false,
   });
 };
 
@@ -186,11 +184,10 @@ export const applyAsTeacher = async (req, res, next) => {
     return next(new AppError(messages.teacher.applicationAlreadyExists, 409));
   }
 
-  const normalizedEmail = req.body.email?.trim().toLowerCase();
-  const emailChanged = Boolean(normalizedEmail && normalizedEmail !== req.authUser.email);
-  if (normalizedEmail) {
-    const emailExists = await User.findFirst({ where: { email: normalizedEmail, id: { not: req.authUser.id } } });
-    if (emailExists) return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
+  const normalizedPhone = req.body.phone ? normalizePhone(req.body.phone) : undefined;
+  if (normalizedPhone && normalizedPhone !== req.authUser.phone) {
+    const phoneExists = await User.findFirst({ where: { phone: normalizedPhone, id: { not: req.authUser.id } } });
+    if (phoneExists) return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
   }
 
   const profileImage = req.file ? await uploadTeacherImage(req.file) : undefined;
@@ -205,13 +202,10 @@ export const applyAsTeacher = async (req, res, next) => {
       if (!claim.count) throw new AppError(messages.teacher.applicationAlreadyExists, 409, "ALREADY_REVIEWED");
       const userData = {
         ...(req.body.name && { name: req.body.name.trim() }),
-        ...(normalizedEmail && { email: normalizedEmail }),
-        ...(req.body.phone && { phone: req.body.phone }),
-        ...(emailChanged && { isVerified: false, sessionVersion: { increment: 1 }, activeDeviceId: null, activeSessionExpiresAt: null }),
+        ...(normalizedPhone && { phone: normalizedPhone }),
       };
       if (Object.keys(userData).length) {
-        const updatedUser = await transaction.user.update({ where: { id: req.authUser.id }, data: userData });
-        if (emailChanged) await requireEmailReverification(updatedUser, transaction);
+        await transaction.user.update({ where: { id: req.authUser.id }, data: userData });
       }
       const updated = await transaction.teacherProfile.update({
         where: { id: existingApplication.id },
@@ -247,16 +241,14 @@ export const applyAsTeacher = async (req, res, next) => {
     message: messages.teacher.applicationCreated,
     success: true,
     data: formatTeacherProfile(application),
-    ...(emailChanged && { emailVerificationRequired: true }),
   });
 };
 
 // Update the authenticated applicant's or teacher's profile and offerings.
 export const updateMyTeacherProfile = async (req, res, next) => {
-  const { name, email, phone, bio, offerings } = req.body;
+  const { name, phone, bio, offerings } = req.body;
   if (
     name === undefined &&
-    email === undefined &&
     phone === undefined &&
     bio === undefined &&
     offerings === undefined &&
@@ -291,12 +283,11 @@ export const updateMyTeacherProfile = async (req, res, next) => {
     return next(new AppError(messages.user.notExist, 404));
   }
 
-  const normalizedEmail = email?.trim().toLowerCase();
-  const emailChanged = Boolean(normalizedEmail && normalizedEmail !== user.email);
-  if (normalizedEmail && normalizedEmail !== user.email) {
-    const emailExists = await User.findUnique({ where: { email: normalizedEmail } });
-    if (emailExists) {
-      return next(new AppError(messages.user.emailTaken, 409));
+  const normalizedPhone = phone ? normalizePhone(phone) : undefined;
+  if (normalizedPhone && normalizedPhone !== user.phone) {
+    const phoneExists = await User.findFirst({ where: { phone: normalizedPhone, id: { not: user.id } } });
+    if (phoneExists) {
+      return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
     }
   }
 
@@ -304,20 +295,17 @@ export const updateMyTeacherProfile = async (req, res, next) => {
   const profileImage = req.file ? await uploadTeacherImage(req.file) : undefined;
   const previousImagePublicId = profile.profileImage?.publicId;
   const userData = {
-    ...(normalizedEmail && { email: normalizedEmail }),
     ...(normalizedName && { name: normalizedName }),
-    ...(phone && { phone }),
-    ...(emailChanged && { isVerified: false, sessionVersion: { increment: 1 }, activeDeviceId: null, activeSessionExpiresAt: null }),
+    ...(normalizedPhone && { phone: normalizedPhone }),
   };
   let updatedProfile;
   try {
     updatedProfile = await prisma.$transaction(async (transaction) => {
       if (Object.keys(userData).length > 0) {
-        const updatedUser = await transaction.user.update({
+        await transaction.user.update({
           where: { id: user.id },
           data: userData,
         });
-        if (emailChanged) await requireEmailReverification(updatedUser, transaction);
       }
 
       const updated = await transaction.teacherProfile.update({
@@ -344,7 +332,6 @@ export const updateMyTeacherProfile = async (req, res, next) => {
     message: messages.teacher.profileUpdated,
     success: true,
     data: formatTeacherProfile(updatedProfile),
-    ...(emailChanged && { emailVerificationRequired: true }),
   });
 };
 
@@ -378,12 +365,12 @@ export const getTeacherApplications = async (req, res) => {
   const { page, status, q } = req.validatedQuery;
   const limit = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
   const skip = (page - 1) * limit;
-  const where = { ...(status && { approvalStatus: status }), ...(q && { user: { is: { OR: ["name", "email", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) } } }) };
+  const where = { ...(status && { approvalStatus: status }), ...(q && { user: { is: { OR: ["name", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) } } }) };
   const [applications, total] = await Promise.all([
     TeacherProfile.findMany({
       where,
       include: {
-        user: { select: { id: true, name: true, email: true, phone: true, roles: true } },
+        user: { select: { id: true, name: true, phone: true, roles: true } },
         offerings: {
           include: {
             track: { select: { id: true, system: true, stage: true, grade: true, name: true } },
@@ -419,7 +406,7 @@ export const getTeacherApplicationById = async (req, res, next) => {
   const application = await TeacherProfile.findUnique({
     where: { id: req.validatedParams.applicationId },
     include: {
-      user: { select: { id: true, name: true, email: true, phone: true, roles: true } },
+      user: { select: { id: true, name: true, phone: true, roles: true } },
       offerings: { include: { track: true, subject: true } },
     },
   });

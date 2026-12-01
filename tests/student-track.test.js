@@ -15,7 +15,7 @@ const next = (error) => { if (error) throw error; };
 const trackId = "1234567890abcdef12345678";
 
 test("student registration requires a track and accepts only preparatory or secondary choices", () => {
-  const body = { name: "Student", email: "student@example.com", phone: "01012345678", password: "Before123!" };
+  const body = { name: "Student", phone: "01012345678", password: "Before123!" };
   assert.ok(registerSchema.validate(body).error);
   assert.equal(registerSchema.validate({ ...body, trackId }).error, undefined);
   assert.ok(registerSchema.validate({ ...body, trackId: "invalid" }).error);
@@ -33,7 +33,7 @@ test("registration saves the selected active track and rejects unavailable track
   const originalUser = prisma.user.findFirst;
   const originalTrack = prisma.studyTrack.findFirst;
   const originalTransaction = prisma.$transaction;
-  const request = { body: { name: "Student", email: "student@example.com", phone: "01012345678", password: "Before123!", trackId } };
+  const request = { body: { name: "Student", phone: "01012345678", password: "Before123!", trackId } };
   let selected = { id: trackId };
   try {
     prisma.user.findFirst = async () => null;

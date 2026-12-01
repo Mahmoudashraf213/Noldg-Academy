@@ -213,7 +213,7 @@ export const getOrders = async (req, res) => {
       include: {
         payment: true,
         approval: true,
-        student: { select: { id: true, name: true, email: true, phone: true } },
+        student: { select: { id: true, name: true, phone: true } },
         teacher: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -247,7 +247,7 @@ export const getOrderById = async (req, res, next) => {
     include: {
       payment: true,
       approval: true,
-      student: { select: { id: true, name: true, email: true, phone: true } },
+      student: { select: { id: true, name: true, phone: true } },
     },
   });
   if (!order) {

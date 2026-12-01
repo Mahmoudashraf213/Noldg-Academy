@@ -74,7 +74,7 @@ export const getEntitlements = async (req, res) => {
     ProductAccess.findMany({
       where,
       include: {
-        student: { select: { id: true, name: true, email: true } },
+        student: { select: { id: true, name: true, phone: true } },
         product: { select: { id: true, courseId: true, lessonId: true, type: true, name: true, isActive: true } },
         confirmer: { select: { id: true, name: true } },
       },

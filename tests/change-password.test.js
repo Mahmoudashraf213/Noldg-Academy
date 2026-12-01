@@ -26,7 +26,7 @@ test("password change verifies old password and revokes sessions", async () => {
     assert.ok(await bcrypt.compare("After123!", changedPassword));
     assert.equal(deviceRevoked, true);
     assert.equal(playbackClosed, true);
-    await assert.rejects(changePassword({ ...req, body: { ...req.body, currentPassword: "Wrong123!" } }, res, (error) => { if (error) throw error; }), (error) => error.code === "INVALID_CREDENTIALS");
+    await assert.rejects(changePassword({ ...req, body: { ...req.body, currentPassword: "Wrong123!" } }, res, (error) => { if (error) throw error; }), (error) => error.code === "PASSWORD_INCORRECT");
   } finally {
     prisma.user.findUnique = findUser;
     prisma.$transaction = transaction;

@@ -9,7 +9,8 @@ import {
 import { Device, User, prisma } from "../../../db/index.js";
 import bcrypt from "bcrypt";
 import { Prisma } from "@prisma/client";
-import { getDeviceLimit } from "./device.utils.js";
+import { deriveDeviceLabel, getMaxDevicesForStudent } from "./device.utils.js";
+import { normalizePhone } from "../../utils/phone.js";
 
 // Exclude secrets before returning account data from management routes.
 const publicUser = (user) => {
@@ -25,31 +26,43 @@ const publicUser = (user) => {
 
 // List the authenticated user's registered devices.
 export const getMyDevices = async (req, res) => {
-  const devices = await Device.findMany({
-    where: { userId: req.authUser.id },
-    orderBy: { lastSeenAt: "desc" },
-  });
+  const [devices, limit] = await Promise.all([
+    Device.findMany({
+      where: { userId: req.authUser.id, revokedAt: null },
+      orderBy: { lastSeenAt: "desc" },
+    }),
+    getMaxDevicesForStudent(),
+  ]);
+
+  const items = devices.map((device) => ({
+    id: device.id,
+    label: device.label || deriveDeviceLabel(device.userAgent),
+    firstSeenAt: (device.createdAt || device.lastSeenAt || new Date()).toISOString(),
+    lastSeenAt: (device.lastSeenAt || device.createdAt || new Date()).toISOString(),
+    current: Boolean(req.authUser.activeDeviceId && device.deviceId === req.authUser.activeDeviceId && device.status === deviceStatuses.ACTIVE),
+  }));
 
   return res.status(200).json({
     message: messages.user.fetchedSuccessfully,
     success: true,
     count: devices.length,
-    limit: getDeviceLimit(),
+    limit,
+    items,
     data: devices,
   });
 };
 
-// Create an active admin account without exposing role selection to the request.
+// Create an active admin account using phone + password without exposing role selection.
 export const createAdmin = async (req, res, next) => {
-  const { name, email, phone, password } = req.body;
-  const normalizedEmail = email.trim().toLowerCase();
+  const { name, phone, password } = req.body;
+  const normalizedPhone = normalizePhone(phone);
   const trimmedName = name.trim();
   const userExists = await User.findFirst({
-    where: { email: normalizedEmail },
+    where: { phone: normalizedPhone },
   });
 
   if (userExists) {
-    return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
+    return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
   }
 
   const hashedPassword = await bcrypt.hash(password, 10);
@@ -57,8 +70,7 @@ export const createAdmin = async (req, res, next) => {
     const created = await transaction.user.create({
       data: {
         name: trimmedName,
-        email: normalizedEmail,
-        phone,
+        phone: normalizedPhone,
         password: hashedPassword,
         roles: roles.ADMIN,
         status: userStatuses.ACTIVE,
@@ -90,7 +102,7 @@ export const getUsers = async (req, res) => {
     roles: role || { notIn: [roles.ADMIN, roles.SUPER_ADMIN] },
     ...(status && { status }),
     ...(trackId && { trackId }),
-    ...(q && { OR: ["name", "email", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
+    ...(q && { OR: ["name", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
   };
   const [users, total] = await Promise.all([
     User.findMany({
@@ -123,7 +135,7 @@ export const getAdmins = async (req, res) => {
     User.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
     User.count({ where }),
   ]);
-  return res.status(200).json({ items: users.map(({ id, name, email, phone, roles: role, status, createdAt }) => ({ id, name, email, phone, role, status, createdAt })), page, pageSize, total });
+  return res.status(200).json({ items: users.map(({ id, name, phone, roles: role, status, createdAt }) => ({ id, name, phone, role, status, createdAt })), page, pageSize, total });
 };
 
 // Get one user's account and profile.

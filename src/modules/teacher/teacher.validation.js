@@ -4,10 +4,9 @@ import { generalFields } from "../../utils/generalFields.js";
 import { messages } from "../../utils/constant/messages.js";
 import { teacherApprovalStatuses } from "../../utils/constant/enum.js";
 
-// Validate credentials and teaching details for a new teacher account.
+// Validate credentials and teaching details for a new teacher account (phone-only, no email).
 export const teacherSignupSchema = joi.object({
   name: generalFields.name.required(),
-  email: generalFields.email.required(),
   phone: generalFields.phone.required(),
   password: generalFields.password.required(),
   bio: generalFields.bio.required(),
@@ -23,7 +22,6 @@ export const teacherApplicationSchema = joi.object({
 
 export const resubmitTeacherApplicationSchema = teacherApplicationSchema.keys({
   name: generalFields.name.optional(),
-  email: generalFields.email.optional(),
   phone: generalFields.phone.optional(),
 });
 
@@ -44,7 +42,6 @@ export const parseTeacherOfferings = (req, res, next) => {
 // Validate editable teacher profile details and teaching declarations.
 export const updateTeacherProfileSchema = joi.object({
   name: generalFields.name.optional(),
-  email: generalFields.email.optional(),
   phone: generalFields.phone.optional(),
   bio: generalFields.bio.optional(),
   offerings: generalFields.offerings.optional(),

@@ -11,7 +11,7 @@ const publicSettingsSelect = {
   paymentInstructions: true,
 };
 
-const adminSettingsSelect = { ...publicSettingsSelect, orderExpiryHours: true, maxOpenOrdersPerStudent: true };
+const adminSettingsSelect = { ...publicSettingsSelect, orderExpiryHours: true, maxOpenOrdersPerStudent: true, maxDevicesPerStudent: true };
 
 export const getAdminSettings = async (req, res) => {
   const settings = await prisma.platformSettings.upsert({ where: { settingsKey: "platform" }, update: {}, create: { id: "platform", settingsKey: "platform" }, select: adminSettingsSelect });

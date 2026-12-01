@@ -34,8 +34,8 @@ export const isAuthenticated = ({ streamTicket = false } = {}) => {
       select: {
         id: true,
         name: true,
-        email: true,
         phone: true,
+        parentPhone: true,
         isVerified: true,
         status: true,
         sessionVersion: true,
@@ -76,7 +76,7 @@ export const isAuthenticated = ({ streamTicket = false } = {}) => {
       },
     });
 
-    if (!device) {
+    if (!device || device.revokedAt) {
       return next(new AppError(messages.auth.deviceIdMismatch, 401));
     }
 

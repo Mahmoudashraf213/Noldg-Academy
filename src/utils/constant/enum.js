@@ -18,6 +18,12 @@ export const deviceStatuses = {
   INACTIVE: "inactive",
 };
 
+export const deviceChangeRequestStatuses = {
+  PENDING: "pending",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+};
+
 // Academic systems and stages supported by the platform.
 export const academicSystems = {
   GENERAL: "general",

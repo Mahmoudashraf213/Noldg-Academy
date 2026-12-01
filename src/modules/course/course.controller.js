@@ -99,7 +99,7 @@ export const getCourseStudents = async (req, res, next) => {
       roles: roles.STUDENT,
       status: userStatuses.ACTIVE,
     },
-    select: { id: true, name: true, email: true, phone: true },
+    select: { id: true, name: true },
   });
 
   return res.status(200).json({

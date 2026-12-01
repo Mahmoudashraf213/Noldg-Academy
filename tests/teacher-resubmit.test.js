@@ -7,7 +7,7 @@ import { resubmitTeacherApplicationSchema } from "../src/modules/teacher/teacher
 test("rejected teacher can resubmit contact details without losing review history", async () => {
   const trackId = "1234567890abcdef12345678";
   const subjectId = "1234567890abcdef12345679";
-  const body = { name: "Teacher", email: "teacher@example.com", phone: "01012345678", bio: "Bio", offerings: [{ trackId, subjectId }] };
+  const body = { name: "Teacher", phone: "01012345678", bio: "Bio", offerings: [{ trackId, subjectId }] };
   assert.equal(resubmitTeacherApplicationSchema.validate(body).error, undefined);
   const originals = [prisma.trackSubject.findMany, prisma.teacherProfile.findUnique, prisma.user.findFirst, prisma.$transaction];
   const history = [{ status: "rejected", reason: "old reason" }];
@@ -26,8 +26,8 @@ test("rejected teacher can resubmit contact details without losing review histor
       notificationFanout: { upsert: async () => ({}) },
     });
     const res = { status() { return this; }, json(value) { return value; } };
-    const result = await applyAsTeacher({ authUser: { id: "teacher", roles: "teacher", name: "Teacher", email: body.email }, body }, res, (error) => { if (error) throw error; });
-    assert.equal(savedUser.email, body.email);
+    const result = await applyAsTeacher({ authUser: { id: "teacher", roles: "teacher", name: "Teacher", phone: "01099999999" }, body }, res, (error) => { if (error) throw error; });
+    assert.equal(savedUser.phone, body.phone);
     assert.deepEqual(result.data.statusHistory, history);
     assert.equal(result.data.approvalStatus, "pending");
   } finally {

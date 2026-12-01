@@ -1,13 +1,19 @@
 import joi from "joi";
+import { isValidPhone, normalizePhone } from "./phone.js";
 
 // Shared Joi rules reused by request validators.
 const objectId = joi.string().hex().length(24);
+const phoneField = joi.string().trim().max(64).custom((value, helpers) => {
+  const normalized = normalizePhone(value);
+  if (!isValidPhone(normalized)) return helpers.error("any.invalid");
+  return normalized;
+});
 
 export const generalFields = {
   objectId,
   name: joi.string().trim().max(255),
   email: joi.string().email().max(320),
-  phone: joi.string().trim().max(64),
+  phone: phoneField,
   dateTime: joi.string().pattern(
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
   ).custom((value, helpers) => {

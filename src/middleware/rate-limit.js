@@ -22,4 +22,9 @@ export const rateLimit = ({ scope, limit, windowMs, key = (req) => req.ip || req
   };
 };
 
-export const loginAccountKey = (req) => (req.body.email || req.body.name).trim().toLowerCase();
+import { normalizePhone } from "../utils/phone.js";
+
+export const loginAccountKey = (req) => {
+  const raw = req.body.phone || req.body.name || "";
+  return normalizePhone(raw) || String(raw).trim().toLowerCase();
+};

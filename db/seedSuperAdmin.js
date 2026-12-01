@@ -6,10 +6,11 @@ import { dbConnection } from "./connection.js";
 import { roles, userStatuses } from "../src/utils/constant/enum.js";
 import { registerSchema } from "../src/modules/auth/auth.validation.js";
 import { messages } from "../src/utils/constant/messages.js";
+import { normalizePhone } from "../src/utils/phone.js";
 
 dotenv.config({ path: path.resolve("config/.env"), quiet: true });
 
-// Create the first super admin only when explicitly enabled in the environment.
+// Create the first super admin using phone + password only when explicitly enabled in the environment.
 const createSuperAdmin = async () => {
   if (process.env.BOOTSTRAP_SUPER_ADMIN !== "true") {
     throw new Error(messages.setup.superAdminFlagRequired);
@@ -18,7 +19,6 @@ const createSuperAdmin = async () => {
   // Read initial account details from environment variables, never from a public route.
   const account = {
     name: process.env.SUPER_ADMIN_NAME,
-    email: process.env.SUPER_ADMIN_EMAIL,
     phone: process.env.SUPER_ADMIN_PHONE,
     password: process.env.SUPER_ADMIN_PASSWORD,
   };
@@ -39,19 +39,20 @@ const createSuperAdmin = async () => {
     throw new Error(messages.setup.superAdminExists);
   }
 
-  const existingEmail = await User.findUnique({
-    where: { email: value.email.toLowerCase() },
+  const normalizedPhone = normalizePhone(value.phone);
+  const existingPhone = await User.findUnique({
+    where: { phone: normalizedPhone },
     select: { id: true },
   });
-  if (existingEmail) {
-    throw new Error(messages.setup.emailExists);
+  if (existingPhone) {
+    throw new Error(messages.setup.phoneExists);
   }
 
   const password = await bcrypt.hash(value.password, 10);
   const user = await User.create({
     data: {
-      ...value,
-      email: value.email.toLowerCase(),
+      name: value.name.trim(),
+      phone: normalizedPhone,
       password,
       roles: roles.SUPER_ADMIN,
       status: userStatuses.ACTIVE,
@@ -59,7 +60,7 @@ const createSuperAdmin = async () => {
     },
   });
 
-  console.log(messages.setup.superAdminCreated(user.email));
+  console.log(messages.setup.superAdminCreated(user.phone));
 };
 
 try {

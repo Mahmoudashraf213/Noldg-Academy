@@ -21,7 +21,7 @@ test("new and login passwords reject bcrypt truncation including Unicode", () =>
   assert.equal(generalFields.password.validate(prefix).error, undefined);
   assert.ok(generalFields.password.validate(prefix + "x").error);
   assert.ok(generalFields.password.validate("Aa1!" + "ع".repeat(35)).error);
-  assert.ok(loginSchema.validate({ email: "student@example.com", password: prefix + "x" }).error);
+  assert.ok(loginSchema.validate({ phone: "01012345678", password: prefix + "x" }).error);
 });
 
 test("validators reject invalid calendar dates and values outside database bounds", () => {

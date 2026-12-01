@@ -18,10 +18,9 @@ export const getUsersSchema = joi.object({
   trackId: generalFields.objectId.optional(),
 });
 
-// Validate the account details required to create an admin.
+// Validate the phone-based account details required to create an admin.
 export const createAdminSchema = joi.object({
   name: generalFields.name.required(),
-  email: generalFields.email.required(),
   phone: generalFields.phone.required(),
   password: generalFields.password.required(),
 });

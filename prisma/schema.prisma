@@ -9,8 +9,7 @@ datasource db {
 model User {
   id                      String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
   name                    String    @db.VarChar(255)
-  email                   String    @unique @db.VarChar(320)
-  phone                   String    @db.VarChar(64)
+  phone                   String    @unique @db.VarChar(64)
   parentPhone             String?   @db.VarChar(64)
   termsAcceptedAt         DateTime? @db.Timestamptz(3)
   password                String    @db.VarChar(255)
@@ -26,9 +25,10 @@ model User {
   updatedAt               DateTime  @updatedAt @db.Timestamptz(3)
 
   devices                 Device[]
+  deviceChangeRequests    DeviceChangeRequest[] @relation("DeviceChangeUser")
+  reviewedDeviceChanges   DeviceChangeRequest[] @relation("DeviceChangeReviewer")
   track                   StudyTrack? @relation(fields: [trackId], references: [id], onDelete: SetNull)
   passwordReset           PasswordReset?
-  emailOtp                EmailOtp?
   refreshTokens           RefreshToken[]
   notificationConnections NotificationConnection[]
   teacherProfile          TeacherProfile? @relation("TeacherUser")
@@ -83,42 +83,23 @@ model AuditLog {
 }
 
 model PasswordReset {
-  userId         String   @id @db.VarChar(24)
-  challengeId    String   @db.VarChar(32)
-  codeHash       String   @db.VarChar(64)
-  encryptedCode  String?  @db.VarChar(128)
-  deliveryAttempts Int    @default(0)
-  nextDeliveryAt DateTime @default(now()) @db.Timestamptz(3)
-  phone          String   @db.VarChar(64)
-  email          String?  @db.VarChar(320)
-  deliveryChannel String  @default("whatsapp") @db.VarChar(32)
-  sessionVersion Int
-  attempts       Int      @default(0)
-  delivered      Boolean  @default(false)
-  expiresAt      DateTime @db.Timestamptz(3)
-  lastSentAt     DateTime @default(now()) @db.Timestamptz(3)
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([expiresAt])
-  @@map("password_resets")
-}
-
-model EmailOtp {
   userId           String   @id @db.VarChar(24)
-  email            String   @db.VarChar(320)
   challengeId      String   @db.VarChar(32)
   codeHash         String   @db.VarChar(64)
   encryptedCode    String?  @db.VarChar(128)
-  attempts         Int      @default(0)
   deliveryAttempts Int      @default(0)
+  nextDeliveryAt   DateTime @default(now()) @db.Timestamptz(3)
+  phone            String   @db.VarChar(64)
+  deliveryChannel  String   @default("whatsapp") @db.VarChar(32)
+  sessionVersion   Int
+  attempts         Int      @default(0)
   delivered        Boolean  @default(false)
   expiresAt        DateTime @db.Timestamptz(3)
-  lastSentAt       DateTime @db.Timestamptz(3)
-  nextDeliveryAt   DateTime @default(now()) @db.Timestamptz(3)
+  lastSentAt       DateTime @default(now()) @db.Timestamptz(3)
   user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([expiresAt])
-  @@map("email_otps")
+  @@map("password_resets")
 }
 
 model RefreshToken {
@@ -197,21 +178,48 @@ model TeacherRating {
 }
 
 model Device {
-  id         String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
-  userId     String   @db.VarChar(24)
-  deviceId   String   @db.VarChar(255)
-  ipAddress  String   @db.VarChar(64)
-  userAgent  String   @default("") @db.Text
-  status     String   @default("active") @db.VarChar(32)
-  lastSeenAt DateTime @default(now()) @db.Timestamptz(3)
-  createdAt  DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+  id         String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  userId     String    @db.VarChar(24)
+  deviceId   String    @db.VarChar(255)
+  label      String    @default("") @db.VarChar(255)
+  ipAddress  String    @db.VarChar(64)
+  userAgent  String    @default("") @db.Text
+  status     String    @default("active") @db.VarChar(32)
+  revokedAt  DateTime? @db.Timestamptz(3)
+  lastSeenAt DateTime  @default(now()) @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, deviceId])
   @@index([userId, status])
+  @@index([userId, revokedAt])
   @@map("devices")
+}
+
+model DeviceChangeRequest {
+  id                String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  userId            String    @db.VarChar(24)
+  requestedDeviceId String    @db.VarChar(255)
+  newDeviceLabel    String    @default("") @db.VarChar(255)
+  ipAddress         String    @default("") @db.VarChar(64)
+  userAgent         String    @default("") @db.Text
+  reason            String    @default("") @db.VarChar(1000)
+  status            String    @default("pending") @db.VarChar(32)
+  rejectionReason   String?   @db.VarChar(1000)
+  replacedDeviceId  String?   @db.VarChar(24)
+  reviewedBy        String?   @db.VarChar(24)
+  decidedAt         DateTime? @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+
+  user     User  @relation("DeviceChangeUser", fields: [userId], references: [id], onDelete: Cascade)
+  reviewer User? @relation("DeviceChangeReviewer", fields: [reviewedBy], references: [id], onDelete: SetNull)
+
+  @@index([userId, status, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("device_change_requests")
 }
 
 model StudyTrack {
@@ -416,9 +424,10 @@ model PlatformSettings {
   supportPhone         String   @default("") @db.VarChar(64)
   socialLinks          Json     @default("{}")
   paymentInstructions  String   @default("") @db.Text
-  orderExpiryHours     Int      @default(48)
-  maxOpenOrdersPerStudent Int   @default(3)
-  createdAt            DateTime @default(now()) @db.Timestamptz(3)
+  orderExpiryHours        Int      @default(48)
+  maxOpenOrdersPerStudent Int      @default(3)
+  maxDevicesPerStudent    Int      @default(1)
+  createdAt               DateTime @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("platform_settings")

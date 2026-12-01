@@ -2,7 +2,6 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypt
 import { prisma } from "../../../db/index.js";
 import { normalizeWhatsAppPhone, sendWhatsAppResetCode } from "../../utils/whatsapp.js";
 import { messages } from "../../utils/constant/messages.js";
-import axios from "axios";
 
 const deliveryKey = () => createHash("sha256").update(`whatsapp-delivery:${process.env.PASSWORD_RESET_SECRET}`).digest();
 
@@ -20,29 +19,24 @@ export const decryptResetCode = (value) => {
   return Buffer.concat([decipher.update(payload.subarray(28)), decipher.final()]).toString("utf8");
 };
 
-// Delivery is asynchronous so account existence does not depend on provider response time.
+// Deliver pending WhatsApp password recovery codes asynchronously from the outbox table.
 export const deliverPasswordResetCode = async () => {
-  const channel = process.env.PASSWORD_RESET_CHANNEL === "whatsapp" ? "whatsapp" : "email";
-  if (channel === "whatsapp" ? process.env.WHATSAPP_ENABLED !== "true" : !process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) return false;
+  if (process.env.WHATSAPP_ENABLED !== "true") return false;
   let challenge;
   let processed = false;
   try {
     await prisma.$transaction(async (transaction) => {
-      const rows = await transaction.$queryRaw`SELECT "userId" FROM "password_resets" WHERE "deliveryChannel" = ${channel} AND "delivered" = false AND "encryptedCode" IS NOT NULL AND "deliveryAttempts" < 3 AND "expiresAt" > NOW() AND "nextDeliveryAt" <= NOW() ORDER BY "lastSentAt" LIMIT 1 FOR UPDATE SKIP LOCKED`;
+      const rows = await transaction.$queryRaw`SELECT "userId" FROM "password_resets" WHERE "deliveryChannel" = 'whatsapp' AND "delivered" = false AND "encryptedCode" IS NOT NULL AND "deliveryAttempts" < 3 AND "expiresAt" > NOW() AND "nextDeliveryAt" <= NOW() ORDER BY "lastSentAt" LIMIT 1 FOR UPDATE SKIP LOCKED`;
       if (!rows.length) return;
       processed = true;
       challenge = await transaction.passwordReset.findUnique({ where: { userId: rows[0].userId } });
-      const user = await transaction.user.findUnique({ where: { id: challenge.userId }, select: { phone: true, email: true, sessionVersion: true, status: true } });
-      if (!user || (challenge.deliveryChannel === "email" ? user.email !== challenge.email : user.phone !== challenge.phone) || user.sessionVersion !== challenge.sessionVersion || user.status !== "active") {
+      const user = await transaction.user.findUnique({ where: { id: challenge.userId }, select: { phone: true, sessionVersion: true, status: true } });
+      if (!user || user.phone !== challenge.phone || user.sessionVersion !== challenge.sessionVersion || user.status !== "active") {
         await transaction.passwordReset.delete({ where: { userId: challenge.userId } });
         return;
       }
       const code = decryptResetCode(challenge.encryptedCode);
-      if (challenge.deliveryChannel === "email") {
-        await axios.post("https://api.resend.com/emails", { from: process.env.EMAIL_FROM, to: [challenge.email], subject: "Noldg Academy password recovery", html: `<p>Your password recovery code is <strong>${code}</strong>. It expires in 5 minutes.</p>` }, { headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}` }, timeout: 10000 });
-      } else {
-        await sendWhatsAppResetCode(normalizeWhatsAppPhone(challenge.phone), code);
-      }
+      await sendWhatsAppResetCode(normalizeWhatsAppPhone(challenge.phone), code);
       await transaction.passwordReset.update({ where: { userId: challenge.userId }, data: { delivered: true, encryptedCode: null } });
     });
   } catch (error) {

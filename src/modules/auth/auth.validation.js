@@ -8,11 +8,10 @@ export const registrationOptionsSchema = joi.object({
   grade: joi.number().integer().min(1).max(3).optional(),
 });
 
-// Validate the required account details for registration.
+// Validate the required phone-based account details for registration.
 export const registerSchema = joi.object({
   trackId: generalFields.objectId.required(),
   name: generalFields.name.required(),
-  email: generalFields.email.required(),
   phone: generalFields.phone.required(),
   password: generalFields.password.required(),
 });
@@ -22,26 +21,26 @@ export const registerStudentSchema = registerSchema.keys({
   acceptTerms: joi.boolean().valid(true).required(),
 });
 
-// Require the account email together with the password.
+// Require the account phone number together with the password.
 export const loginSchema = joi.object({
-  email: generalFields.email.required(),
+  phone: generalFields.phone.required(),
   password: joi.string().custom((value, helpers) => Buffer.byteLength(value, "utf8") <= 72 ? value : helpers.error("any.invalid")).required(),
 });
 
-// Allow profile updates while rejecting an empty update body.
+// Allow profile updates (excluding email) while rejecting an empty update body.
 export const updateUserSchema = joi.object({
   trackId: generalFields.objectId.optional(),
   name: generalFields.name.optional(),
-  email: generalFields.email.optional(),
   phone: generalFields.phone.optional(),
+  parentPhone: generalFields.phone.optional(),
 }).min(1);
 
 export const forgotPasswordSchema = joi.object({
-  email: generalFields.email.required(),
+  phone: generalFields.phone.required(),
 });
 
 export const resetPasswordSchema = joi.object({
-  email: generalFields.email.required(),
+  phone: generalFields.phone.required(),
   code: joi.string().pattern(/^\d{6}$/).required(),
   password: generalFields.password.required(),
 });
@@ -54,5 +53,3 @@ export const changePasswordSchema = joi.object({
 export const refreshSessionSchema = joi.object({
   refreshToken: joi.string().max(128).optional(),
 });
-
-export const verifyEmailSchema = joi.object({ email: generalFields.email.required(), code: joi.string().pattern(/^\d{6}$/).required() });

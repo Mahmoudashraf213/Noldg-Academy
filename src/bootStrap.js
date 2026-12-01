@@ -8,6 +8,7 @@ import {
   academicRouter,
   authRouter,
   courseRouter,
+  deviceRouter,
   lessonRouter,
   productRouter,
   teacherRouter,
@@ -49,6 +50,7 @@ export const bootStrap = (app, express) => {
   const apiRateLimit = rateLimit({ scope: "api-ip", limit: 1000, windowMs: 60000 });
   app.use("/api", (req, res, next) => req.path.startsWith("/jobs/") ? next() : apiRateLimit(req, res, next));
   app.use("/api/auth", authRouter);
+  app.use("/api/devices", deviceRouter);
   app.use("/api/users", userRouter);
   app.use("/api/academic", academicRouter);
   app.use("/api/teachers", teacherRouter);

@@ -4,18 +4,38 @@ import { fanoutNotification, notificationManagers } from "../notification/notifi
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
 import { generateToken, verifyToken } from "../../utils/token.js";
+import { normalizePhone } from "../../utils/phone.js";
 import { StudyTrack, User, prisma } from "../../../db/index.js";
 import { academicStages, academicSystems, deviceStatuses, roles, userStatuses } from "../../utils/constant/enum.js";
-import { getClientDeviceInfo } from "../user/device.utils.js";
-import { createEmailOtp, requireEmailReverification } from "./email-otp.utils.js";
+import { getClientDeviceInfo, getMaxDevicesForStudent, parseCookies } from "../user/device.utils.js";
 
 const dummyPasswordHash = "$2b$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.";
 const refreshLifetimeMs = 30 * 24 * 60 * 60 * 1000;
+const deviceChangeLifetimeMs = 15 * 60 * 1000;
 const hashRefreshToken = (token) => createHash("sha256").update(token).digest("hex");
-const refreshCookieOptions = () => ({ httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: process.env.NODE_ENV === "production" ? "none" : "lax", path: "/api/auth", maxAge: refreshLifetimeMs });
+const refreshCookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+  path: "/api/auth",
+  maxAge: refreshLifetimeMs,
+});
+const deviceChangeCookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+  path: "/api/devices",
+  maxAge: deviceChangeLifetimeMs,
+});
 const clearRefreshCookie = (res) => {
+  if (!res?.clearCookie) return;
   const { maxAge, ...options } = refreshCookieOptions();
   res.clearCookie("refreshToken", options);
+};
+const clearDeviceChangeCookie = (res) => {
+  if (!res?.clearCookie) return;
+  const { maxAge, ...options } = deviceChangeCookieOptions();
+  res.clearCookie("deviceChangeToken", options);
 };
 
 // Remove credentials and session secrets before returning an account to the client.
@@ -34,12 +54,30 @@ const publicUser = (user) => {
 const createToken = (user, deviceId) => {
   const payload = {
     _id: user.id,
-    email: user.email,
+    phone: user.phone,
     sessionVersion: user.sessionVersion,
     deviceId,
   };
 
   return generateToken({ payload: { ...payload, tokenType: "access" } });
+};
+
+const createDeviceChangeToken = (user, deviceInfo) =>
+  generateToken({
+    payload: {
+      _id: user.id,
+      deviceId: deviceInfo.deviceId,
+      label: deviceInfo.label,
+      ipAddress: deviceInfo.ipAddress,
+      userAgent: deviceInfo.userAgent,
+      tokenType: "device_change",
+    },
+    expiresIn: "15m",
+  });
+
+const tokenExpiresInSeconds = (token) => {
+  const payload = verifyToken(token);
+  return payload.exp === undefined ? null : payload.exp - payload.iat;
 };
 
 // Return active academic choices before the student creates an account.
@@ -63,45 +101,54 @@ export const getRegistrationOptions = async (req, res) => {
   });
 };
 
-// Register a new user with an active study track.
+// Register a new auto-verified student account using phone number and active study track.
 export const register = async (req, res, next) => {
-  const { name, email, phone, password, trackId, parentPhone, acceptTerms } = req.body;
-  const normalizedEmail = email.trim().toLowerCase();
+  const { name, phone, password, trackId, parentPhone, acceptTerms } = req.body;
+  const normalizedPhone = normalizePhone(phone);
+  const normalizedParentPhone = parentPhone ? normalizePhone(parentPhone) : undefined;
   const trimmedName = name.trim();
 
   const userExists = await User.findFirst({
-    where: { email: normalizedEmail },
+    where: { phone: normalizedPhone },
   });
 
   if (userExists) {
-    return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
+    return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
   }
 
   const track = await StudyTrack.findFirst({
-    where: { id: trackId, isActive: true, stage: { in: Object.values(academicStages) }, system: { in: Object.values(academicSystems) }, grade: { in: [1, 2, 3] }, NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } } },
+    where: {
+      id: trackId,
+      isActive: true,
+      stage: { in: Object.values(academicStages) },
+      system: { in: Object.values(academicSystems) },
+      grade: { in: [1, 2, 3] },
+      NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } },
+    },
   });
   if (!track) return next(new AppError(messages.academic.trackNotExist, 404));
 
   const hashedPassword = await bcrypt.hash(password, 10);
-  const skipEmailVerification = process.env.SKIP_EMAIL_VERIFICATION === "true";
   const user = await prisma.$transaction(async (transaction) => {
     const created = await transaction.user.create({
       data: {
         name: trimmedName,
-        email: normalizedEmail,
-        phone,
-        ...(parentPhone && { parentPhone }),
+        phone: normalizedPhone,
+        ...(normalizedParentPhone && { parentPhone: normalizedParentPhone }),
         ...(acceptTerms && { termsAcceptedAt: new Date() }),
         password: hashedPassword,
         trackId: track.id,
-        isVerified: skipEmailVerification,
+        isVerified: true,
       },
     });
-    if (!skipEmailVerification) await createEmailOtp(created, transaction);
     await fanoutNotification({
-      userIds: [created.id], managerRoles: notificationManagers,
-      type: "account_created", title: "Student account created", body: created.name,
-      entityId: created.id, eventKey: `account_created:${created.id}`,
+      userIds: [created.id],
+      managerRoles: notificationManagers,
+      type: "account_created",
+      title: "Student account created",
+      body: created.name,
+      entityId: created.id,
+      eventKey: `account_created:${created.id}`,
     }, transaction);
     return created;
   });
@@ -111,52 +158,60 @@ export const register = async (req, res, next) => {
     success: true,
     data: publicUser(user),
     userId: user.id,
-    emailVerificationRequired: !user.isVerified,
+    emailVerificationRequired: false,
   });
 };
 
-// Log in with an email and password.
+// Log in with a phone number and password, enforcing student device limits.
 export const login = async (req, res, next) => {
-  const { email, password } = req.body;
-  const { deviceId, ipAddress, userAgent } = getClientDeviceInfo(req);
-
-  if (!email) {
+  const { phone, password } = req.body;
+  const normalizedPhone = normalizePhone(phone);
+  if (!normalizedPhone) {
     return next(new AppError(messages.auth.loginIdentifierRequired, 400));
   }
 
-  const user = await User.findFirst({ where: { email: email.trim().toLowerCase() } });
+  const user = await User.findFirst({ where: { phone: normalizedPhone } });
 
   const passwordMatches = await bcrypt.compare(password, user?.password || dummyPasswordHash);
   if (!user || !passwordMatches) {
     return next(new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS"));
   }
 
-  if (!user.isVerified) return next(new AppError(messages.auth.invalidToken, 403, "EMAIL_NOT_VERIFIED"));
-
   if (user.status !== userStatuses.ACTIVE) {
     return next(new AppError(messages.user.accountSuspended, 403, "ACCOUNT_SUSPENDED"));
   }
 
+  const deviceInfo = getClientDeviceInfo(req, res);
+  const { deviceId, ipAddress, userAgent, label } = deviceInfo;
+
   const session = await prisma.$transaction(async (transaction) => {
-    // Serialize logins so only the latest session remains valid.
+    // Serialize logins so only the latest session remains valid and device limits are atomic.
     await transaction.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${user.id} FOR UPDATE`;
     const currentUser = await transaction.user.findUnique({ where: { id: user.id } });
     if (!currentUser || currentUser.password !== user.password) {
-      throw new AppError(messages.user.invalidCredentials, 401);
+      throw new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS");
     }
     if (currentUser.status !== userStatuses.ACTIVE) {
-      throw new AppError(messages.user.accountSuspended, 403);
+      throw new AppError(messages.user.accountSuspended, 403, "ACCOUNT_SUSPENDED");
+    }
+
+    if (currentUser.roles === roles.STUDENT && typeof transaction.device?.findMany === "function") {
+      const registeredDevices = await transaction.device.findMany({
+        where: { userId: user.id, revokedAt: null },
+        select: { deviceId: true },
+      });
+      const maxDevices = await getMaxDevicesForStudent(transaction);
+      const isKnownDevice = registeredDevices.some((item) => item.deviceId === deviceId);
+      if (!isKnownDevice && registeredDevices.length >= maxDevices) {
+        return { deviceBlocked: true };
+      }
     }
 
     const now = new Date();
-    const sessionToken = createToken(
-      { ...currentUser, sessionVersion: currentUser.sessionVersion + 1 },
-      deviceId
-    );
+    const nextVersion = currentUser.sessionVersion + 1;
+    const sessionToken = createToken({ ...currentUser, sessionVersion: nextVersion }, deviceId);
     const tokenPayload = verifyToken(sessionToken);
-    const activeSessionExpiresAt = tokenPayload.exp === undefined
-      ? null
-      : new Date(tokenPayload.exp * 1000);
+    const activeSessionExpiresAt = tokenPayload.exp === undefined ? null : new Date(tokenPayload.exp * 1000);
 
     await transaction.user.update({
       where: { id: user.id },
@@ -175,50 +230,74 @@ export const login = async (req, res, next) => {
     await transaction.device.upsert({
       where: { userId_deviceId: { userId: user.id, deviceId } },
       update: {
+        label,
         ipAddress,
         userAgent,
         status: deviceStatuses.ACTIVE,
+        revokedAt: null,
         lastSeenAt: now,
       },
       create: {
         userId: user.id,
         deviceId,
+        label,
         ipAddress,
         userAgent,
         status: deviceStatuses.ACTIVE,
+        revokedAt: null,
         lastSeenAt: now,
       },
     });
 
     await transaction.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } });
     const refreshToken = randomBytes(32).toString("base64url");
-    await transaction.refreshToken.create({ data: { tokenHash: hashRefreshToken(refreshToken), familyId: randomBytes(32).toString("hex"), userId: user.id, deviceId, sessionVersion: currentUser.sessionVersion + 1, expiresAt: new Date(now.getTime() + refreshLifetimeMs) } });
+    await transaction.refreshToken.create({
+      data: {
+        tokenHash: hashRefreshToken(refreshToken),
+        familyId: randomBytes(32).toString("hex"),
+        userId: user.id,
+        deviceId,
+        sessionVersion: nextVersion,
+        expiresAt: new Date(now.getTime() + refreshLifetimeMs),
+      },
+    });
     return { token: sessionToken, refreshToken };
   });
 
+  if (session.deviceBlocked) {
+    const isNative = req.get?.("x-client") === "native";
+    if (!isNative && res?.cookie) {
+      res.cookie("deviceChangeToken", createDeviceChangeToken(user, deviceInfo), deviceChangeCookieOptions());
+    }
+    return next(new AppError(messages.auth.deviceLimitReached, 403, "DEVICE_NOT_REGISTERED"));
+  }
+
   const { token, refreshToken } = session;
-  const isNative = req.get("x-client") === "native";
-  if (!isNative) res.cookie("refreshToken", refreshToken, refreshCookieOptions());
+  const isNative = req.get?.("x-client") === "native";
+  if (!isNative) {
+    clearDeviceChangeCookie(res);
+    res.cookie("refreshToken", refreshToken, refreshCookieOptions());
+  }
 
   return res.status(200).json({
     message: messages.user.loginSuccess,
     success: true,
     token,
     accessToken: token,
-    expiresInSeconds: (() => { const payload = verifyToken(token); return payload.exp === undefined ? null : payload.exp - payload.iat; })(),
+    expiresInSeconds: tokenExpiresInSeconds(token),
     user: publicUser(user),
     ...(isNative && { refreshToken }),
   });
 };
 
 export const refreshSession = async (req, res, next) => {
-  const isNative = req.get("x-client") === "native";
-  const cookies = Object.fromEntries((req.headers.cookie || "").split(";").map((part) => part.trim().split("=", 2)).filter(([key]) => key));
+  const isNative = req.get?.("x-client") === "native";
+  const cookies = parseCookies(req);
   const token = isNative ? req.body.refreshToken : cookies.refreshToken;
   if (!isNative) {
     const allowed = (process.env.CLIENT_ORIGIN || "").split(",").map((origin) => origin.trim()).filter(Boolean);
-    let origin = req.get("origin");
-    if (!origin && req.get("referer")) {
+    let origin = req.get?.("origin");
+    if (!origin && req.get?.("referer")) {
       try { origin = new URL(req.get("referer")).origin; } catch { origin = undefined; }
     }
     if (!origin || !allowed.includes(origin)) return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
@@ -241,7 +320,7 @@ export const refreshSession = async (req, res, next) => {
     }
     const user = await transaction.user.findUnique({ where: { id: saved.userId } });
     if (!user || !user.isVerified || user.status !== userStatuses.ACTIVE || user.sessionVersion !== saved.sessionVersion || user.activeDeviceId !== saved.deviceId) return null;
-    const device = await transaction.device.findFirst({ where: { userId: user.id, deviceId: saved.deviceId, status: deviceStatuses.ACTIVE }, select: { id: true } });
+    const device = await transaction.device.findFirst({ where: { userId: user.id, deviceId: saved.deviceId, status: deviceStatuses.ACTIVE, revokedAt: null }, select: { id: true } });
     if (!device) return null;
     const accessToken = createToken(user, saved.deviceId);
     const payload = verifyToken(accessToken);
@@ -291,6 +370,7 @@ export const logout = async (req, res) => {
   });
 
   clearRefreshCookie(res);
+  clearDeviceChangeCookie(res);
 
   return res.status(200).json({
     message: messages.user.logoutSuccess,
@@ -298,10 +378,11 @@ export const logout = async (req, res) => {
   });
 };
 
+// Legacy PATCH /password: verify current password, update hash, and revoke all sessions.
 export const changePassword = async (req, res, next) => {
   const user = await User.findUnique({ where: { id: req.authUser.id } });
   if (!user || !(await bcrypt.compare(req.body.currentPassword, user.password))) {
-    return next(new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS"));
+    return next(new AppError(messages.auth.passwordIncorrect, 401, "PASSWORD_INCORRECT"));
   }
   const password = await bcrypt.hash(req.body.newPassword, 10);
   const changed = await prisma.$transaction(async (transaction) => {
@@ -316,15 +397,83 @@ export const changePassword = async (req, res, next) => {
     await transaction.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
     return true;
   });
-  if (!changed) return next(new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS"));
+  if (!changed) return next(new AppError(messages.auth.passwordIncorrect, 401, "PASSWORD_INCORRECT"));
+  clearRefreshCookie(res);
   return res.status(200).json({ message: messages.auth.passwordReset, success: true });
+};
+
+// Target POST /change-password: update password, invalidate other sessions, and rotate current session cleanly.
+export const changePasswordWithSession = async (req, res, next) => {
+  const user = await User.findUnique({ where: { id: req.authUser.id } });
+  if (!user || !(await bcrypt.compare(req.body.currentPassword, user.password))) {
+    return next(new AppError(messages.auth.passwordIncorrect, 401, "PASSWORD_INCORRECT"));
+  }
+  const password = await bcrypt.hash(req.body.newPassword, 10);
+  const currentDeviceId = req.authUser.activeDeviceId;
+  const result = await prisma.$transaction(async (transaction) => {
+    const now = new Date();
+    const nextVersion = req.authUser.sessionVersion + 1;
+    const accessToken = currentDeviceId ? createToken({ ...user, sessionVersion: nextVersion }, currentDeviceId) : null;
+    const payload = accessToken ? verifyToken(accessToken) : null;
+    const activeSessionExpiresAt = payload?.exp === undefined ? null : new Date(payload.exp * 1000);
+    const update = await transaction.user.updateMany({
+      where: { id: user.id, password: user.password, sessionVersion: req.authUser.sessionVersion, status: userStatuses.ACTIVE },
+      data: {
+        password,
+        sessionVersion: { increment: 1 },
+        activeDeviceId: currentDeviceId || null,
+        activeSessionExpiresAt,
+      },
+    });
+    if (!update.count) return null;
+    await transaction.device.updateMany({
+      where: { userId: user.id, status: deviceStatuses.ACTIVE, ...(currentDeviceId && { deviceId: { not: currentDeviceId } }) },
+      data: { status: deviceStatuses.INACTIVE },
+    });
+    await transaction.playbackSession.updateMany({ where: { studentId: user.id, status: "active" }, data: { status: "closed", closedAt: now } });
+    await transaction.passwordReset.deleteMany({ where: { userId: user.id } });
+    await transaction.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } });
+    let refreshToken = null;
+    if (currentDeviceId) {
+      refreshToken = randomBytes(32).toString("base64url");
+      await transaction.refreshToken.create({
+        data: {
+          tokenHash: hashRefreshToken(refreshToken),
+          familyId: randomBytes(32).toString("hex"),
+          userId: user.id,
+          deviceId: currentDeviceId,
+          sessionVersion: nextVersion,
+          expiresAt: new Date(now.getTime() + refreshLifetimeMs),
+        },
+      });
+    }
+    return {
+      accessToken,
+      refreshToken,
+      expiresInSeconds: payload?.exp === undefined ? null : payload.exp - payload.iat,
+    };
+  });
+  if (!result) return next(new AppError(messages.auth.passwordIncorrect, 401, "PASSWORD_INCORRECT"));
+  const isNative = req.get?.("x-client") === "native";
+  if (!isNative && result.refreshToken && res?.cookie) {
+    res.cookie("refreshToken", result.refreshToken, refreshCookieOptions());
+  }
+  return res.status(200).json({
+    message: messages.auth.passwordChanged,
+    success: true,
+    ...(result.accessToken && { accessToken: result.accessToken, expiresInSeconds: result.expiresInSeconds }),
+    ...(isNative && result.refreshToken && { refreshToken: result.refreshToken }),
+  });
 };
 
 // Get the authenticated user's profile.
 export const getUserProfile = async (req, res, next) => {
   const user = await User.findUnique({
     where: { id: req.authUser.id },
-    include: { track: { select: { id: true, name: true, system: true, stage: true, grade: true } }, teacherProfile: { select: { approvalStatus: true, rejectionReason: true } } },
+    include: {
+      track: { select: { id: true, name: true, system: true, stage: true, grade: true } },
+      teacherProfile: { select: { approvalStatus: true, rejectionReason: true, bio: true, profileImage: true } },
+    },
   });
 
   if (!user) {
@@ -332,7 +481,15 @@ export const getUserProfile = async (req, res, next) => {
   }
 
   const { teacherProfile, ...account } = publicUser(user);
-  const data = { ...account, ...(teacherProfile && { applicationStatus: teacherProfile.approvalStatus, rejectionReason: teacherProfile.rejectionReason }) };
+  const data = {
+    ...account,
+    ...(teacherProfile && {
+      bio: teacherProfile.bio,
+      ...(teacherProfile.profileImage?.url && { avatarUrl: teacherProfile.profileImage.url }),
+      applicationStatus: teacherProfile.approvalStatus,
+      rejectionReason: teacherProfile.rejectionReason,
+    }),
+  };
   return res.status(200).json({
     message: messages.user.fetchedSuccessfully,
     success: true,
@@ -341,50 +498,58 @@ export const getUserProfile = async (req, res, next) => {
   });
 };
 
-// Update the authenticated user's profile.
+// Update the authenticated user's profile (name, phone, and student-only parentPhone & trackId).
 export const updateUserProfile = async (req, res, next) => {
-  const { name, email, phone, trackId } = req.body;
+  const { name, phone, parentPhone, trackId } = req.body;
   const user = await User.findUnique({ where: { id: req.authUser.id } });
 
   if (!user) {
     return next(new AppError(messages.user.notExist, 404));
   }
 
+  if (parentPhone !== undefined && user.roles !== roles.STUDENT) {
+    return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
+  }
+
   if (trackId !== undefined) {
-    if (user.roles !== roles.STUDENT) return next(new AppError(messages.user.unauthorized, 403));
+    if (user.roles !== roles.STUDENT) return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
     const track = await StudyTrack.findFirst({
-      where: { id: trackId, isActive: true, stage: { in: Object.values(academicStages) }, system: { in: Object.values(academicSystems) }, grade: { in: [1, 2, 3] }, NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } } },
+      where: {
+        id: trackId,
+        isActive: true,
+        stage: { in: Object.values(academicStages) },
+        system: { in: Object.values(academicSystems) },
+        grade: { in: [1, 2, 3] },
+        NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } },
+      },
     });
     if (!track) return next(new AppError(messages.academic.trackNotExist, 404));
   }
 
-  const normalizedEmail = email?.trim().toLowerCase();
-  if (normalizedEmail && normalizedEmail !== user.email) {
-    const emailExists = await User.findUnique({ where: { email: normalizedEmail } });
-    if (emailExists) {
-      return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
+  const normalizedPhone = phone ? normalizePhone(phone) : undefined;
+  if (normalizedPhone && normalizedPhone !== user.phone) {
+    const phoneExists = await User.findFirst({ where: { phone: normalizedPhone, id: { not: user.id } } });
+    if (phoneExists) {
+      return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
     }
   }
 
+  const normalizedParentPhone = parentPhone ? normalizePhone(parentPhone) : undefined;
   const trimmedName = name?.trim();
-  const emailChanged = Boolean(normalizedEmail && normalizedEmail !== user.email);
   const data = {
-      ...(trimmedName && { name: trimmedName }),
-      ...(normalizedEmail && { email: normalizedEmail }),
-      ...(phone && { phone }),
-      ...(trackId && { trackId }),
-      ...(emailChanged && { isVerified: false, sessionVersion: { increment: 1 }, activeDeviceId: null, activeSessionExpiresAt: null }),
+    ...(trimmedName && { name: trimmedName }),
+    ...(normalizedPhone && { phone: normalizedPhone }),
+    ...(normalizedParentPhone && { parentPhone: normalizedParentPhone }),
+    ...(trackId && { trackId }),
   };
-  const updatedUser = emailChanged ? await prisma.$transaction(async (transaction) => {
-    const updated = await transaction.user.update({ where: { id: user.id }, data });
-    await requireEmailReverification(updated, transaction);
-    return updated;
-  }) : await User.update({ where: { id: user.id }, data });
+
+  const updatedUser = await User.update({ where: { id: user.id }, data });
+  const result = publicUser(updatedUser);
 
   return res.status(200).json({
     message: messages.user.updated,
     success: true,
-    data: publicUser(updatedUser),
-    ...(emailChanged && { emailVerificationRequired: true }),
+    data: result,
+    user: result,
   });
 };
