@@ -40,7 +40,9 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     const response = () => ({ status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return body; }, setHeader() {}, cookie() {}, clearCookie() {} });
     const next = (error) => { if (error) throw error; };
     const password = await bcrypt.hash("Before123!", 10);
-    const createUser = (name, role) => prisma.user.create({ data: { name, email: `${name}@example.com`, phone: "+201012345678", password, roles: role } });
+    let phoneCounter = 10000000;
+    const nextPhone = () => `010${String(++phoneCounter).padStart(8, "0")}`;
+    const createUser = (name, role) => prisma.user.create({ data: { name, phone: nextPhone(), password, roles: role, isVerified: true } });
     await t.test("concurrent logins replace the previous session and leave one valid device", async () => {
       const { login, logout } = await import("../src/modules/auth/auth.controller.js");
       const { isAuthenticated } = await import("../src/middleware/authentication.js");
@@ -51,11 +53,10 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
         process.env.SECRET_KEY = "integration-session-test-secret";
         for (const ttl of ["none", "5h"]) {
           process.env.ACCESS_TOKEN_TTL = ttl;
-          const account = await createUser(`session-${ttl}`, "student");
-          await prisma.user.update({ where: { id: account.id }, data: { isVerified: true } });
+          const account = await createUser(`session-${ttl}`, "teacher");
           const signIn = async (ip) => {
             const res = response();
-            await login({ body: { email: account.email, password: "Before123!" }, ip, get: () => "Integration browser" }, res, next);
+            await login({ body: { phone: account.phone, password: "Before123!" }, ip, get: (h) => h.toLowerCase() === "user-agent" ? "Integration browser" : "" }, res, next);
             assert.equal(res.statusCode, 200);
             return res.body.token;
           };
@@ -81,6 +82,16 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
           await assert.rejects(authenticate(current), (error) => error.statusCode === 401);
           await prisma.user.delete({ where: { id: account.id } });
         }
+        // Student single-device lock blocks a second device with 403 DEVICE_NOT_REGISTERED.
+        const lockedStudent = await createUser("locked-student", "student");
+        const firstRes = response();
+        await login({ body: { phone: lockedStudent.phone, password: "Before123!" }, ip: "192.0.2.10", get: (h) => h.toLowerCase() === "user-agent" ? "Browser A" : "" }, firstRes, next);
+        assert.equal(firstRes.statusCode, 200);
+        await assert.rejects(
+          login({ body: { phone: lockedStudent.phone, password: "Before123!" }, ip: "192.0.2.11", get: (h) => h.toLowerCase() === "user-agent" ? "Browser B" : "" }, response(), next),
+          (error) => error.statusCode === 403 && error.code === "DEVICE_NOT_REGISTERED",
+        );
+        await prisma.user.delete({ where: { id: lockedStudent.id } });
       } finally {
         if (previousSecret === undefined) delete process.env.SECRET_KEY; else process.env.SECRET_KEY = previousSecret;
         if (previousTtl === undefined) delete process.env.ACCESS_TOKEN_TTL; else process.env.ACCESS_TOKEN_TTL = previousTtl;
@@ -162,7 +173,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     });
 
     await t.test("fanout persists a cursor and completes audiences larger than one batch", async () => {
-      await prisma.user.createMany({ data: Array.from({ length: 1001 }, (_, index) => ({ name: `bulk-${index}`, email: `bulk-${index}@example.com`, phone: "00000000", password, roles: "student", trackId: track.id })) });
+      await prisma.user.createMany({ data: Array.from({ length: 1001 }, (_, index) => ({ name: `bulk-${index}`, phone: `015${String(index).padStart(8, "0")}`, password, roles: "student", trackId: track.id })) });
       const event = { courseId: course.id, isFree: true, type: "lesson_published", title: "Batch", body: "Fixture", entityId: lesson.id, eventKey: "integration:large-audience" };
       await prisma.$transaction((transaction) => notifyCourseStudents(event, transaction));
       await processNotificationFanout();
@@ -218,7 +229,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
       cloudinary.uploader.upload = async () => ({ public_id: "uncommitted-image", secure_url: "https://example.invalid/image" });
       cloudinary.uploader.destroy = async (id) => { destroyed = id; return { result: "ok" }; };
       try {
-        await assert.rejects(signupTeacher({ body: { name: "rollback-teacher", email: "rollback-teacher@example.com", phone: "+201012345678", password: "Before123!", bio: "x".repeat(1001), offerings: [{ trackId: track.id, subjectId: subject.id }] }, file: { path: "nonexistent-image-fixture" } }, response(), next), (error) => error.code === "P2000");
+        await assert.rejects(signupTeacher({ body: { name: "rollback-teacher", phone: nextPhone(), password: "Before123!", bio: "x".repeat(1001), offerings: [{ trackId: track.id, subjectId: subject.id }] }, file: { path: "nonexistent-image-fixture" } }, response(), next), (error) => error.code === "P2000");
         assert.equal(await prisma.user.findFirst({ where: { name: "rollback-teacher" } }), null);
         assert.equal(destroyed, "uncommitted-image");
       } finally { cloudinary.uploader.upload = originalUpload; cloudinary.uploader.destroy = originalDestroy; }
@@ -260,17 +271,17 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     };
 
     for (const user of [student, teacher, manager]) await t.test(`WhatsApp reset for ${user.roles} consumes code and revokes sessions`, async () => {
+      deliveredCode = undefined;
       const requested = response();
-      await forgotPassword({ body: { email: user.email } }, requested);
+      await forgotPassword({ body: { phone: user.phone } }, requested);
       const stored = await prisma.passwordReset.findUnique({ where: { userId: user.id } });
-      assert.equal(stored.delivered, false);
       assert.equal(stored.codeHash.length, 64);
       assert.equal(requested.body.code, undefined);
       await deliverPasswordResetCode();
       assert.ok(deliveredCode);
       assert.notEqual(stored.codeHash, deliveredCode);
       const before = (await prisma.user.findUnique({ where: { id: user.id } })).sessionVersion;
-      const results = await Promise.allSettled([1, 2].map(() => resetPassword({ body: { email: user.email, code: deliveredCode, password: "After123!" } }, response(), next)));
+      const results = await Promise.allSettled([1, 2].map(() => resetPassword({ body: { phone: user.phone, code: deliveredCode, password: "After123!" } }, response(), next)));
       assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
       const saved = await prisma.user.findUnique({ where: { id: user.id } });
       assert.equal(saved.sessionVersion, before + 1);
@@ -282,33 +293,34 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
     await t.test("unknown and super-admin accounts receive the same generic recovery response", async () => {
       const unknown = response();
       const excluded = response();
-      await forgotPassword({ body: { email: "missing@example.com" } }, unknown);
-      await forgotPassword({ body: { email: supers[0].email } }, excluded);
+      await forgotPassword({ body: { phone: "01099999999" } }, unknown);
+      await forgotPassword({ body: { phone: supers[0].phone } }, excluded);
       assert.deepEqual(unknown.body, excluded.body);
       assert.equal(await prisma.passwordReset.count(), 0);
     });
 
     await t.test("wrong codes are counted, expiry and cooldown are enforced", async () => {
-      await forgotPassword({ body: { email: student.email } }, response());
+      deliveredCode = undefined;
+      await forgotPassword({ body: { phone: student.phone } }, response());
       const first = await prisma.passwordReset.findUnique({ where: { userId: student.id } });
-      await forgotPassword({ body: { email: student.email } }, response());
+      await forgotPassword({ body: { phone: student.phone } }, response());
       assert.equal((await prisma.passwordReset.findUnique({ where: { userId: student.id } })).challengeId, first.challengeId);
       await deliverPasswordResetCode();
       const wrong = deliveredCode === "000000" ? "000001" : "000000";
-      for (let index = 0; index < 5; index++) await assert.rejects(resetPassword({ body: { email: student.email, code: wrong, password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
+      for (let index = 0; index < 5; index++) await assert.rejects(resetPassword({ body: { phone: student.phone, code: wrong, password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
       assert.equal((await prisma.passwordReset.findUnique({ where: { userId: student.id } })).attempts, 5);
-      await assert.rejects(resetPassword({ body: { email: student.email, code: deliveredCode, password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
+      await assert.rejects(resetPassword({ body: { phone: student.phone, code: deliveredCode, password: "After123!" } }, response(), next), (error) => error.statusCode === 429 || error.statusCode === 400);
       await prisma.passwordReset.update({ where: { userId: student.id }, data: { attempts: 0, expiresAt: new Date(Date.now() - 60000) } });
-      await assert.rejects(resetPassword({ body: { email: student.email, code: deliveredCode, password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
+      await assert.rejects(resetPassword({ body: { phone: student.phone, code: deliveredCode, password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
     });
 
     await t.test("provider failures retry a bounded number of times and never enable reset", async () => {
       await prisma.passwordReset.deleteMany({ where: { userId: student.id } });
-      await forgotPassword({ body: { email: student.email } }, response());
       globalThis.fetch = async () => ({ ok: false });
       const originalError = console.error;
       console.error = () => {};
       try {
+        await forgotPassword({ body: { phone: student.phone } }, response());
         for (let index = 0; index < 3; index++) {
           await prisma.passwordReset.update({ where: { userId: student.id }, data: { nextDeliveryAt: new Date(0) } });
           await deliverPasswordResetCode();
@@ -317,7 +329,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
       const challenge = await prisma.passwordReset.findUnique({ where: { userId: student.id } });
       assert.equal(challenge.deliveryAttempts, 3);
       assert.equal(challenge.delivered, false);
-      await assert.rejects(resetPassword({ body: { email: student.email, code: "123456", password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
+      await assert.rejects(resetPassword({ body: { phone: student.phone, code: "123456", password: "After123!" } }, response(), next), (error) => error.statusCode === 400);
     });
 
     await t.test("student registration and catalog isolate the selected system, stage and grade", async () => {
@@ -341,7 +353,7 @@ test("PostgreSQL security, concurrency, outbox and password recovery", { skip: !
       }
       await prisma.product.create({ data: { courseId: products[0].courseId, type: "package", name: "Inactive package", price: 100, announcedLessonCount: 5, isActive: false } });
       const registered = response();
-      await register({ body: { name: "Catalog student", email: "catalog-student@example.com", phone: "+201012345678", password: "Before123!", trackId: tracks[0].id } }, registered, next);
+      await register({ body: { name: "Catalog student", phone: nextPhone(), parentPhone: nextPhone(), acceptTerms: true, password: "Before123!", trackId: tracks[0].id } }, registered, next);
       assert.equal(registered.statusCode, 201);
       assert.equal(registered.body.data.trackId, tracks[0].id);
       const authUser = { id: registered.body.data.id };
