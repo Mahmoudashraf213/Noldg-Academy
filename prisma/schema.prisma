@@ -73,6 +73,7 @@ model AuditLog {
   id        String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
   actorId   String   @db.VarChar(24)
   action    String   @db.VarChar(64)
+  entityType String? @db.VarChar(64)
   entityId  String   @db.VarChar(64)
   details   Json     @default("{}")
   createdAt DateTime @default(now()) @db.Timestamptz(3)
@@ -519,6 +520,7 @@ model Notification {
   type      String   @db.VarChar(64)
   title     String   @db.VarChar(255)
   body      String   @db.Text
+  data      Json     @default("{}")
   entityId  String   @db.VarChar(24)
   eventKey  String   @db.VarChar(255)
   readAt    DateTime? @db.Timestamptz(3)

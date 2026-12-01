@@ -104,9 +104,9 @@ export const reviewOrder = async (req, res) => {
 
     await fanoutNotification({
       userIds: [order.studentId, order.teacherId], managerRoles: notificationManagers,
-      type: `order_${status}`, title: `Purchase ${status}`,
+      type: status === orderStatuses.APPROVED ? "order_completed" : "order_rejected", title: `Purchase ${status}`,
       body: `Order ${order.referenceNumber}: ${order.productName}${status === orderStatuses.REJECTED ? `. ${reason}` : ""}`,
-      entityId: order.id, eventKey: `order_reviewed:${order.id}`,
+      entityId: order.id, eventKey: `order_reviewed:${order.id}`, data: { orderId: order.id, orderNumber: order.referenceNumber, productName: order.productName, ...(status === orderStatuses.REJECTED && { reason }) },
     }, transaction);
     return transaction.order.findUnique({
       where: { id: order.id },

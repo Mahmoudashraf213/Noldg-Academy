@@ -3,7 +3,7 @@ import { messages } from "../../utils/constant/messages.js";
 import { productTypes, roles, userStatuses } from "../../utils/constant/enum.js";
 
 // Persist one inbox row per recipient in the caller's business transaction.
-export const fanoutNotification = async ({ userIds = [], managerRoles = [], type, title, body, entityId, eventKey }, transaction = prisma) => {
+export const fanoutNotification = async ({ userIds = [], managerRoles = [], type, title, body, entityId, eventKey, data = {} }, transaction = prisma) => {
   const where = {
     OR: [{ id: { in: userIds.filter(Boolean) } }, ...(managerRoles.length ? [{ roles: { in: managerRoles }, status: userStatuses.ACTIVE }] : [])],
   };
@@ -12,7 +12,7 @@ export const fanoutNotification = async ({ userIds = [], managerRoles = [], type
     const users = await transaction.user.findMany({ where: { ...where, ...(cursor && { id: { gt: cursor } }) }, select: { id: true }, orderBy: { id: "asc" }, take: 500 });
     if (!users.length) break;
     await transaction.notification.createMany({
-      data: users.map(({ id }) => ({ userId: id, type, title, body, entityId, eventKey })),
+      data: users.map(({ id }) => ({ userId: id, type, title, body, entityId, eventKey, data })),
       skipDuplicates: true,
     });
     if (users.length < 500) break;
@@ -60,8 +60,8 @@ export const processNotificationFanout = async () => {
         where: { ...courseStudentWhere({ ...task.payload, trackId: course?.trackId }), ...(task.cursor && { id: { gt: task.cursor } }) },
         select: { id: true }, orderBy: { id: "asc" }, take: 500,
       });
-      const { type, title, body, entityId, eventKey } = task.payload;
-      if (users.length) await transaction.notification.createMany({ data: users.map(({ id }) => ({ userId: id, type, title, body, entityId, eventKey })), skipDuplicates: true });
+      const { type, title, body, entityId, eventKey, data = {} } = task.payload;
+      if (users.length) await transaction.notification.createMany({ data: users.map(({ id }) => ({ userId: id, type, title, body, entityId, eventKey, data })), skipDuplicates: true });
       await transaction.notificationFanout.update({ where: { id: taskId }, data: { cursor: users.at(-1)?.id ?? task.cursor, status: users.length < 500 ? "completed" : "pending", attempts: 0 } });
     });
   } catch (error) {

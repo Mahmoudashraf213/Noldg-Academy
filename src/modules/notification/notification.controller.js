@@ -16,7 +16,7 @@ export const createStreamTicket = async (req, res) => {
 
 export const getNotifications = async (req, res) => {
   const inbox = await getNotificationInbox(req.authUser.id, req.validatedQuery);
-  return res.status(200).json({ message: messages.notification.fetchedSuccessfully, success: true, ...inbox });
+  return res.status(200).json({ message: messages.notification.fetchedSuccessfully, success: true, ...inbox, items: inbox.data, page: inbox.pagination.page, pageSize: inbox.pagination.limit, total: inbox.pagination.total });
 };
 
 export const getUnreadCount = async (req, res) => {

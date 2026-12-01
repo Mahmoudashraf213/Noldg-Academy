@@ -3,6 +3,7 @@ import { cleanupRequestUploads } from "./middleware/upload-cleanup.js";
 import { rateLimit } from "./middleware/rate-limit.js";
 import { globalErrorHandling } from "./utils/appError.js";
 import { myLearningRouter, playbackRouter } from "./modules/learning/learning.router.js";
+import adminRouter from "./modules/admin/admin.router.js";
 import {
   academicRouter,
   authRouter,
@@ -71,6 +72,7 @@ export const bootStrap = (app, express) => {
   app.use("/api/settings", settingsRouter);
   app.use("/api/jobs", jobsRouter);
   app.use("/api/audit-logs", auditRouter);
+  app.use("/api/admin", adminRouter);
   // global error
   app.use(globalErrorHandling);
 };

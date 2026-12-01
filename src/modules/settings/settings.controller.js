@@ -38,7 +38,7 @@ export const updateSettings = async (req, res) => {
       update: req.body,
       create: { id: "platform", settingsKey: "platform", ...req.body },
     });
-    if (!unchanged) await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "settings_updated", entityId: saved.id, details: { fields: Object.keys(req.body) } } });
+    if (!unchanged) await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "settings_updated", entityType: "platform_settings", entityId: saved.id, details: { before: Object.fromEntries(Object.keys(req.body).map((key) => [key, existing?.[key] ?? null])), after: Object.fromEntries(Object.keys(req.body).map((key) => [key, saved[key]])) } } });
     if (!unchanged) await fanoutNotification({
       managerRoles: [roles.SUPER_ADMIN], type: "settings_updated", title: "Platform settings updated",
       body: Object.keys(req.body).join(", "), entityId: saved.id,

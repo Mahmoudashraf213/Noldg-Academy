@@ -123,7 +123,7 @@ export const getAdmins = async (req, res) => {
     User.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
     User.count({ where }),
   ]);
-  return res.status(200).json({ items: users.map(publicUser), page, pageSize, total });
+  return res.status(200).json({ items: users.map(({ id, name, email, phone, roles: role, status, createdAt }) => ({ id, name, email, phone, role, status, createdAt })), page, pageSize, total });
 };
 
 // Get one user's account and profile.

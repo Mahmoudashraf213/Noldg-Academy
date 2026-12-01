@@ -30,6 +30,8 @@ import {
 } from "./teacher.validation.js";
 import { updateMyTeacherProfile } from "./teacher.controller.js";
 import { allowPublicRegistration } from "../auth/auth.router.js";
+import { getMyTeacherRating, saveRating } from "../rating/rating.controller.js";
+import { saveRatingSchema } from "../rating/rating.validation.js";
 
 const teacherRouter = Router();
 const isAccountManager = isAuthorized([roles.ADMIN, roles.SUPER_ADMIN]);
@@ -131,6 +133,8 @@ teacherRouter.post(
 );
 
 // Publicly list and view approved teachers.
+teacherRouter.get("/:teacherId/rating/me", isAuthenticated(), isAuthorized([roles.STUDENT]), isValid(teacherIdSchema, "params"), asyncHandler(getMyTeacherRating));
+teacherRouter.put("/:teacherId/rating", isAuthenticated(), isAuthorized([roles.STUDENT]), isValid(teacherIdSchema, "params"), isValid(saveRatingSchema), asyncHandler(saveRating));
 teacherRouter.get(
   "/",
   isValid(getTeachersSchema, "query"),

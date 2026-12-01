@@ -165,7 +165,7 @@ export const createOrder = async (req, res, next) => {
     await fanoutNotification({
       userIds: [studentId, order.teacherId], managerRoles: notificationManagers,
       type: "order_created", title: "New purchase order", body: `Order ${order.referenceNumber}: ${order.productName}`,
-      entityId: order.id, eventKey: `order_created:${order.id}`,
+      entityId: order.id, eventKey: `order_created:${order.id}`, data: { orderId: order.id, orderNumber: order.referenceNumber, productName: order.productName },
     }, transaction);
     return { order: payment ? { ...order, payment, teacher: { id: teacher.id, name: teacher.name } } : order, replayed: false };
   });
