@@ -5,9 +5,28 @@ import { messages } from "../../utils/constant/messages.js";
 import { getNotificationInbox } from "./notification.utils.js";
 import { generateToken } from "../../utils/token.js";
 
+const SSE_POLL_INTERVAL_MS = 2500;
+const SSE_PING_EVERY_TICKS = 10; // ~25 seconds when idle
+
+const formatNotificationEvent = (row) => ({
+  id: row.id,
+  type: row.type,
+  title: row.title,
+  body: row.body,
+  data: row.data && typeof row.data === "object" && !Array.isArray(row.data) ? row.data : {},
+  entityId: row.entityId ?? null,
+  readAt: row.readAt ? row.readAt.toISOString() : null,
+  createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt,
+});
+
 export const createStreamTicket = async (req, res) => {
   const ticket = generateToken({
-    payload: { tokenType: "notification_stream", _id: req.authUser.id, sessionVersion: req.authUser.sessionVersion, deviceId: req.authUser.activeDeviceId },
+    payload: {
+      tokenType: "notification_stream",
+      _id: req.authUser.id,
+      sessionVersion: req.authUser.sessionVersion,
+      deviceId: req.authUser.activeDeviceId,
+    },
     expiresIn: "30s",
   });
   res.setHeader("Cache-Control", "no-store");
@@ -16,7 +35,19 @@ export const createStreamTicket = async (req, res) => {
 
 export const getNotifications = async (req, res) => {
   const inbox = await getNotificationInbox(req.authUser.id, req.validatedQuery);
-  return res.status(200).json({ message: messages.notification.fetchedSuccessfully, success: true, ...inbox, items: inbox.data, page: inbox.pagination.page, pageSize: inbox.pagination.limit, total: inbox.pagination.total });
+  const formatted = inbox.data.map(formatNotificationEvent);
+  return res.status(200).json({
+    message: messages.notification.fetchedSuccessfully,
+    success: true,
+    count: inbox.count,
+    data: formatted,
+    items: formatted,
+    page: inbox.pagination.page,
+    pageSize: inbox.pagination.limit,
+    total: inbox.pagination.total,
+    unreadCount: inbox.unreadCount,
+    pagination: inbox.pagination,
+  });
 };
 
 export const getUnreadCount = async (req, res) => {
@@ -26,45 +57,113 @@ export const getUnreadCount = async (req, res) => {
 
 export const markNotificationRead = async (req, res, next) => {
   const where = { id: req.validatedParams.notificationId, userId: req.authUser.id };
-  const notification = await prisma.notification.findFirst({ where, select: { id: true } });
-  if (!notification) return next(new AppError(messages.notification.notExist, 404));
-  await prisma.notification.updateMany({ where: { ...where, readAt: null }, data: { readAt: new Date() } });
-  return res.status(200).json({ message: messages.notification.read, success: true });
+  const notification = await prisma.notification.findFirst({ where, select: { id: true, readAt: true } });
+  if (!notification) return next(new AppError(messages.notification.notExist, 404, "NOT_FOUND"));
+  const readAt = notification.readAt ?? new Date();
+  if (!notification.readAt) {
+    await prisma.notification.updateMany({ where: { ...where, readAt: null }, data: { readAt } });
+  }
+  const unreadCount = await prisma.notification.count({ where: { userId: req.authUser.id, readAt: null } });
+  return res.status(200).json({
+    id: notification.id,
+    readAt: readAt.toISOString(),
+    unreadCount,
+    message: messages.notification.read,
+    success: true,
+  });
 };
 
 export const markAllNotificationsRead = async (req, res) => {
   await prisma.notification.updateMany({ where: { userId: req.authUser.id, readAt: null }, data: { readAt: new Date() } });
-  return res.status(200).json({ message: messages.notification.read, success: true });
+  return res.status(200).json({
+    unreadCount: 0,
+    message: messages.notification.read,
+    success: true,
+  });
 };
 
-// Stream committed inbox snapshots across instances without an in-memory event bus.
+const fetchNotificationsAfterCursor = async (userId, cursor) => {
+  const where = cursor
+    ? {
+        userId,
+        OR: [
+          { createdAt: { gt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+        ],
+      }
+    : { userId };
+
+  return prisma.notification.findMany({
+    where,
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: 100,
+  });
+};
+
+// Stream incremental per-notification SSE frames with Last-Event-ID replay and shared PostgreSQL leases.
 export const streamNotifications = async (req, res) => {
+  const userId = req.authUser.id;
   const lease = await prisma.$transaction(async (transaction) => {
     await transaction.$queryRaw`SELECT pg_advisory_xact_lock(710326491::bigint)::text AS "lock"`;
     await transaction.notificationConnection.deleteMany({ where: { expiresAt: { lte: new Date() } } });
     const [owned, total] = await Promise.all([
-      transaction.notificationConnection.count({ where: { userId: req.authUser.id } }),
+      transaction.notificationConnection.count({ where: { userId } }),
       transaction.notificationConnection.count(),
     ]);
     if (owned >= 2 || total >= 100) {
       res.setHeader("Retry-After", 60);
-      throw new AppError(messages.error.rateLimited, 429);
+      throw new AppError(messages.error.rateLimited, 429, "RATE_LIMITED");
     }
-    return transaction.notificationConnection.create({ data: { userId: req.authUser.id, expiresAt: new Date(Date.now() + 60000) } });
+    return transaction.notificationConnection.create({
+      data: { userId, expiresAt: new Date(Date.now() + 60000) },
+    });
   });
-  let initialInbox;
-  try { initialInbox = await getNotificationInbox(req.authUser.id); } catch (error) {
+
+  const rawLastEventId = req.headers?.["last-event-id"] ?? req.query?.lastEventId ?? null;
+  const lastEventId = typeof rawLastEventId === "string" && rawLastEventId.trim() ? rawLastEventId.trim() : null;
+
+  let cursor = null;
+  let replayRows = [];
+  try {
+    if (lastEventId) {
+      const anchor = await prisma.notification.findFirst({
+        where: { id: lastEventId, userId },
+        select: { id: true, createdAt: true },
+      });
+      if (anchor) {
+        cursor = anchor;
+        replayRows = await fetchNotificationsAfterCursor(userId, cursor);
+      } else {
+        const latest = await prisma.notification.findFirst({
+          where: { userId },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, createdAt: true },
+        });
+        cursor = latest;
+      }
+    } else {
+      const latest = await prisma.notification.findFirst({
+        where: { userId },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, createdAt: true },
+      });
+      cursor = latest;
+    }
+  } catch (error) {
     await prisma.notificationConnection.deleteMany({ where: { id: lease.id } }).catch(() => {});
     throw error;
   }
-  res.setHeader("Content-Type", "text/event-stream");
+
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders();
+
   let closed = false;
   let timer;
-  let previous;
+  let idleTicks = 0;
+
   const close = () => {
     if (closed) return;
     closed = true;
@@ -72,31 +171,61 @@ export const streamNotifications = async (req, res) => {
     prisma.notificationConnection.deleteMany({ where: { id: lease.id } }).catch(() => {});
     if (!res.writableEnded) res.end();
   };
-  const writeInbox = (inbox) => {
-    const payload = JSON.stringify(inbox);
-    if (payload !== previous) {
-      previous = payload;
-      if (!res.write(`event: notifications\ndata: ${payload}\n\n`)) close();
-    } else if (!res.write(": heartbeat\n\n")) close();
+
+  const writeNotificationFrame = (row) => {
+    const payload = JSON.stringify(formatNotificationEvent(row));
+    const ok = res.write(`id: ${row.id}\nevent: notification\ndata: ${payload}\n\n`);
+    if (!ok) close();
+    return ok;
   };
+
+  const emitRows = (rows) => {
+    for (const row of rows) {
+      if (closed) return;
+      cursor = { id: row.id, createdAt: row.createdAt };
+      if (!writeNotificationFrame(row)) return;
+    }
+  };
+
   const poll = async () => {
     try {
       let authError;
-      await isAuthenticated({ streamTicket: Boolean(req.streamAuthPayload) })(req, res, (error) => { authError = error; });
+      await isAuthenticated({ streamTicket: Boolean(req.streamAuthPayload) })(req, res, (error) => {
+        authError = error;
+      });
       if (authError || closed) return close();
-      const renewed = await prisma.notificationConnection.updateMany({ where: { id: lease.id, expiresAt: { gt: new Date() } }, data: { expiresAt: new Date(Date.now() + 60000) } });
+      const renewed = await prisma.notificationConnection.updateMany({
+        where: { id: lease.id, expiresAt: { gt: new Date() } },
+        data: { expiresAt: new Date(Date.now() + 60000) },
+      });
       if (!renewed.count) return close();
-      const inbox = await getNotificationInbox(req.authUser.id);
+
+      const freshRows = await fetchNotificationsAfterCursor(userId, cursor);
       if (closed) return;
-      writeInbox(inbox);
-      if (!closed) timer = setTimeout(poll, 3000);
+      if (freshRows.length > 0) {
+        idleTicks = 0;
+        emitRows(freshRows);
+      } else {
+        idleTicks += 1;
+        if (idleTicks >= SSE_PING_EVERY_TICKS) {
+          idleTicks = 0;
+          if (!res.write(": ping\n\n")) return close();
+        }
+      }
+      if (!closed) timer = setTimeout(poll, SSE_POLL_INTERVAL_MS);
     } catch {
       close();
     }
   };
+
   res.on("close", close);
   res.on("error", close);
   if (res.destroyed) return close();
-  writeInbox(initialInbox);
-  if (!closed) timer = setTimeout(poll, 3000);
+
+  if (replayRows.length > 0) {
+    emitRows(replayRows);
+  } else if (!res.write(": connected\n\n")) {
+    return close();
+  }
+  if (!closed) timer = setTimeout(poll, SSE_POLL_INTERVAL_MS);
 };

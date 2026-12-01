@@ -8,6 +8,7 @@ import {
   academicRouter,
   authRouter,
   courseRouter,
+  dashboardRouter,
   deviceRouter,
   lessonRouter,
   productRouter,
@@ -76,6 +77,7 @@ export const bootStrap = (app, express) => {
   app.use("/api/settings", settingsRouter);
   app.use("/api/jobs", jobsRouter);
   app.use("/api/audit-logs", auditRouter);
+  app.use("/api/dashboard", dashboardRouter);
   app.use("/api/admin", adminRouter);
   // global error
   app.use(globalErrorHandling);

@@ -20,6 +20,12 @@ import {
   userIdSchema,
 } from "../user/user.validation.js";
 import auditRouter from "../audit/audit.router.js";
+import financeRouter from "../finance/finance.router.js";
+import {
+  getTargetAdminSettings,
+  patchTargetAdminSettings,
+} from "../settings/settings.controller.js";
+import { validateAdminSettingsPatch } from "../settings/settings.validation.js";
 import {
   approveDeviceChangeRequest,
   listAdminDeviceChangeRequests,
@@ -135,7 +141,7 @@ adminRouter.post(
   asyncHandler(rejectAdminOrder)
 );
 
-// Super-admin account and audit routes.
+// Super-admin account, settings, finance, and audit routes.
 adminRouter.get("/admins", isSuperAdmin, isValid(getUsersSchema, "query"), asyncHandler(getAdmins));
 adminRouter.post("/admins", isSuperAdmin, isValid(createAdminSchema), asyncHandler(createAdmin));
 adminRouter.patch(
@@ -145,6 +151,9 @@ adminRouter.patch(
   isValid(updateUserStatusSchema),
   asyncHandler(updateUserStatus)
 );
+adminRouter.get("/settings", isSuperAdmin, asyncHandler(getTargetAdminSettings));
+adminRouter.patch("/settings", isSuperAdmin, validateAdminSettingsPatch, asyncHandler(patchTargetAdminSettings));
+adminRouter.use("/finance", isSuperAdmin, financeRouter);
 adminRouter.use("/audit-logs", isSuperAdmin, auditRouter);
 
 export default adminRouter;

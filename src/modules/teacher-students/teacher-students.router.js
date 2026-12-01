@@ -15,6 +15,8 @@ import {
   listTeacherStudentsQuerySchema,
   teacherStudentIdParamsSchema,
 } from "./teacher-students.validation.js";
+import { getTeacherEarnings } from "../finance/finance.controller.js";
+import { teacherEarningsQuerySchema } from "../finance/finance.validation.js";
 
 const teacherStudentsRouter = Router();
 
@@ -40,6 +42,11 @@ teacherStudentsRouter.post(
   isValid(teacherStudentIdParamsSchema, "params"),
   isValid(createTeacherGrantSchema),
   asyncHandler(createTeacherStudentGrant)
+);
+teacherStudentsRouter.get(
+  "/earnings",
+  isValid(teacherEarningsQuerySchema, "query"),
+  asyncHandler(getTeacherEarnings)
 );
 
 export default teacherStudentsRouter;

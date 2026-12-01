@@ -55,6 +55,7 @@ model User {
   assessments             Assessment[]
   assessmentAttempts      AssessmentAttempt[]
   gradedAssessmentAnswers AssessmentAnswer[] @relation("AssessmentAnswerGrader")
+  updatedPlatformSettings PlatformSettings[] @relation("PlatformSettingsUpdater")
 
   @@index([name])
   @@map("users")
@@ -416,20 +417,25 @@ model ProductAccess {
 }
 
 model PlatformSettings {
-  id                   String   @id @default("platform") @db.VarChar(32)
-  settingsKey          String   @unique @default("platform") @db.VarChar(32)
-  commissionPercentage Float    @default(20)
-  platformName         String   @default("Noldg Academy") @db.VarChar(150)
-  supportEmail         String   @default("") @db.VarChar(320)
-  supportPhone         String   @default("") @db.VarChar(64)
-  socialLinks          Json     @default("{}")
-  paymentInstructions  String   @default("") @db.Text
+  id                        String   @id @default("platform") @db.VarChar(32)
+  settingsKey               String   @unique @default("platform") @db.VarChar(32)
+  commissionPercentage      Float    @default(20)
+  platformName              String   @default("Noldg Academy") @db.VarChar(150)
+  supportEmail              String   @default("") @db.VarChar(320)
+  supportPhone              String   @default("") @db.VarChar(64)
+  socialLinks               Json     @default("{}")
+  paymentInstructions       String   @default("") @db.Text
+  transferInstructions      Json     @default("{\"ar\":\"يرجى التحويل وإرسال صورة الإيصال عبر واتساب الدعم.\",\"en\":\"Please transfer the amount and send the receipt screenshot via WhatsApp support.\"}")
   orderExpiryHours          Int      @default(48)
+  videoRetentionDays        Int      @default(30)
   maxOpenOrdersPerStudent   Int      @default(3)
   maxDevicesPerStudent      Int      @default(1)
   quizUnlockWatchPercentage Int      @default(75)
+  updatedById               String?  @db.VarChar(24)
   createdAt                 DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+  updatedAt                 DateTime @updatedAt @db.Timestamptz(3)
+
+  updatedBy User? @relation("PlatformSettingsUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
 
   @@map("platform_settings")
 }

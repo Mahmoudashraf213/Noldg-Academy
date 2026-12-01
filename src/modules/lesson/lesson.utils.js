@@ -95,9 +95,21 @@ export const uploadLessonMedia = async (files = {}) => {
   }
 };
 
-// Delete videos whose availability window ended at least 30 days ago.
+// Delete videos whose availability window ended at least videoRetentionDays ago (default 30).
 export const cleanupExpiredLessonVideos = async () => {
-  const retentionCutoff = new Date(Date.now() - videoRetentionMs);
+  let retentionDays = 30;
+  try {
+    const settings = await prisma.platformSettings?.findUnique?.({
+      where: { settingsKey: "platform" },
+      select: { videoRetentionDays: true },
+    });
+    if (settings?.videoRetentionDays && settings.videoRetentionDays >= 1) {
+      retentionDays = settings.videoRetentionDays;
+    }
+  } catch {
+    retentionDays = 30;
+  }
+  const retentionCutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
   const lessons = await Lesson.findMany({
     where: {
       availableUntil: { lte: retentionCutoff },
