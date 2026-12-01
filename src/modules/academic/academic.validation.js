@@ -6,8 +6,8 @@ import { academicStages, academicSystems } from "../../utils/constant/enum.js";
 export const getTracksSchema = joi.object({
   system: joi.string().valid(...Object.values(academicSystems), "azhar", "egyptian_bacc").optional(),
   stage: joi.string().valid(...Object.values(academicStages), "prep").optional(),
-  isActive: generalFields.isActive.optional(),
-  active: generalFields.isActive.optional(),
+  isActive: joi.alternatives().try(generalFields.isActive, joi.string().valid("all")).optional(),
+  active: joi.alternatives().try(generalFields.isActive, joi.string().valid("all")).optional(),
   page: generalFields.page.default(1),
   pageSize: generalFields.limit.default(20),
   q: joi.string().trim().max(255).optional(),
@@ -16,8 +16,8 @@ export const getTracksSchema = joi.object({
 
 // Validate a study track defined by a system, stage, and grade.
 export const createTrackSchema = joi.object({
-  system: joi.string().valid(...Object.values(academicSystems)).required(),
-  stage: joi.string().valid(...Object.values(academicStages)).required(),
+  system: joi.string().valid(...Object.values(academicSystems), "azhar", "egyptian_bacc").required(),
+  stage: joi.string().valid(...Object.values(academicStages), "prep").required(),
   grade: joi.number().integer().min(1).max(3).required(),
   name: generalFields.name.required(),
 });
@@ -26,6 +26,7 @@ export const createTrackSchema = joi.object({
 export const updateTrackSchema = joi.object({
   name: generalFields.name.optional(),
   isActive: generalFields.isActive.optional(),
+  active: generalFields.isActive.optional(),
 }).min(1);
 
 // Validate a track identifier in route parameters.
@@ -35,8 +36,8 @@ export const trackIdSchema = joi.object({
 
 // Validate filters for listing subjects.
 export const getSubjectsSchema = joi.object({
-  isActive: generalFields.isActive.optional(),
-  active: generalFields.isActive.optional(),
+  isActive: joi.alternatives().try(generalFields.isActive, joi.string().valid("all")).optional(),
+  active: joi.alternatives().try(generalFields.isActive, joi.string().valid("all")).optional(),
   page: generalFields.page.default(1),
   pageSize: generalFields.limit.default(20),
   q: joi.string().trim().max(255).optional(),
@@ -52,6 +53,7 @@ export const createSubjectSchema = joi.object({
 export const updateSubjectSchema = joi.object({
   name: generalFields.name.optional(),
   isActive: generalFields.isActive.optional(),
+  active: generalFields.isActive.optional(),
 }).min(1);
 
 // Validate a subject identifier in route parameters.

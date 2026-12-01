@@ -8,6 +8,9 @@ import {
   userStatuses,
   academicStages,
   academicSystems,
+  lessonStatuses,
+  orderStatuses,
+  productTypes,
 } from "../../utils/constant/enum.js";
 import {
   prisma,
@@ -19,7 +22,74 @@ import cloudinary, { deleteCloudImage } from "../../utils/cloud.js";
 import { deleteFile } from "../../utils/file-functions.js";
 import { queueMediaCleanup } from "../../utils/media-cleanup.js";
 import { syncTeacherCourses } from "../course/course.utils.js";
+import { calculateProductPricing } from "../product/product.utils.js";
 import { normalizePhone } from "../../utils/phone.js";
+
+const LEGACY_TO_TARGET_SYSTEM = {
+  al_azhar: "azhar",
+  egyptian_baccalaureate: "egyptian_bacc",
+};
+const toTargetSystem = (system) => LEGACY_TO_TARGET_SYSTEM[system] || system;
+const toTargetStage = (stage) => (stage === academicStages.PREPARATORY ? "prep" : stage);
+
+const computeLessonAvailability = (lesson, now) => {
+  const from = lesson.availableFrom ? new Date(lesson.availableFrom) : null;
+  const until = lesson.availableUntil ? new Date(lesson.availableUntil) : null;
+  if (from && now < from) return "upcoming";
+  if (until && now > until) return "ended";
+  return "available";
+};
+
+const buildTeacherBrowseMetrics = async (teacherIds, effectiveTrackId, subjectId, now) => {
+  const metrics = new Map(
+    teacherIds.map((id) => [id, { startingPrice: null, hasFreeLessons: false }])
+  );
+  if (!teacherIds.length || !prisma?.course?.findMany) return metrics;
+  const courses = await prisma.course.findMany({
+    where: {
+      teacherId: { in: teacherIds },
+      ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
+      ...(subjectId ? { subjectId } : {}),
+      track: { is: { isActive: true } },
+      subject: { is: { isActive: true } },
+      lessons: { some: { status: lessonStatuses.PUBLISHED } },
+    },
+    select: {
+      id: true,
+      teacherId: true,
+      lessons: {
+        where: { status: lessonStatuses.PUBLISHED },
+        select: { id: true, isFree: true, availableFrom: true, availableUntil: true },
+      },
+      products: {
+        where: { isActive: true },
+        select: { id: true, courseId: true, lessonId: true, type: true, price: true, announcedLessonCount: true, isActive: true },
+      },
+    },
+  });
+
+  for (const course of courses) {
+    const entry = metrics.get(course.teacherId);
+    if (!entry) continue;
+    if (
+      course.lessons.some(
+        (lesson) => lesson.isFree && computeLessonAvailability(lesson, now) !== "ended"
+      )
+    ) {
+      entry.hasFreeLessons = true;
+    }
+    for (const product of course.products) {
+      const pricing = await calculateProductPricing(product, now);
+      if (pricing.isPurchasable) {
+        const priceNow = Math.round(pricing.currentPrice);
+        if (entry.startingPrice === null || priceNow < entry.startingPrice) {
+          entry.startingPrice = priceNow;
+        }
+      }
+    }
+  }
+  return metrics;
+};
 
 // Upload a temporary teacher image to Cloudinary and remove its local copy.
 const uploadTeacherImage = async (file) => {
@@ -123,11 +193,13 @@ export const signupTeacher = async (req, res, next) => {
           termsAcceptedAt: new Date(),
         },
       });
+      const submittedAt = new Date();
       const application = await transaction.teacherProfile.create({
         data: {
           userId: user.id,
           bio,
           profileImage,
+          statusHistory: [{ status: teacherApprovalStatuses.PENDING, occurredAt: submittedAt.toISOString() }],
           offerings: { create: offerings },
         },
         include: { offerings: true },
@@ -207,6 +279,8 @@ export const applyAsTeacher = async (req, res, next) => {
       if (Object.keys(userData).length) {
         await transaction.user.update({ where: { id: req.authUser.id }, data: userData });
       }
+      const resubmittedAt = new Date();
+      const priorHistory = Array.isArray(existingApplication.statusHistory) ? existingApplication.statusHistory : [];
       const updated = await transaction.teacherProfile.update({
         where: { id: existingApplication.id },
         data: {
@@ -215,13 +289,22 @@ export const applyAsTeacher = async (req, res, next) => {
           rejectionReason: null,
           reviewedBy: null,
           reviewedAt: null,
+          statusHistory: [...priorHistory, { status: teacherApprovalStatuses.PENDING, occurredAt: resubmittedAt.toISOString() }],
           ...(profileImage && { profileImage }),
           offerings: {
             deleteMany: {},
             create: req.body.offerings,
           },
         },
-        include: { offerings: true },
+        include: {
+          user: { select: { id: true, name: true, phone: true, roles: true } },
+          offerings: {
+            include: {
+              track: { select: { id: true, system: true, stage: true, grade: true, name: true, isActive: true } },
+              subject: { select: { id: true, name: true, isActive: true } },
+            },
+          },
+        },
       });
       await fanoutNotification({
         userIds: [updated.userId], managerRoles: notificationManagers,
@@ -237,10 +320,15 @@ export const applyAsTeacher = async (req, res, next) => {
     throw error;
   }
 
+  const { user: updatedOwner, ...updatedProfileRest } = application;
+  const formattedApplication = updatedOwner
+    ? formatTeacherProfile({ ...updatedProfileRest, userId: updatedOwner }, true)
+    : formatTeacherProfile(application);
+
   return res.status(201).json({
     message: messages.teacher.applicationCreated,
     success: true,
-    data: formatTeacherProfile(application),
+    data: formattedApplication,
   });
 };
 
@@ -328,10 +416,25 @@ export const updateMyTeacherProfile = async (req, res, next) => {
     throw error;
   }
 
+  const finalName = normalizedName ?? user.name;
+  const finalPhone = normalizedPhone ?? user.phone;
+  const avatarUrl = updatedProfile.profileImage?.url;
+  const formatted = formatTeacherProfile(updatedProfile);
+
   return res.status(200).json({
     message: messages.teacher.profileUpdated,
     success: true,
-    data: formatTeacherProfile(updatedProfile),
+    name: finalName,
+    phone: finalPhone,
+    bio: updatedProfile.bio,
+    ...(avatarUrl ? { avatarUrl, imageUrl: avatarUrl } : {}),
+    data: {
+      ...formatted,
+      name: finalName,
+      phone: finalPhone,
+      ...(avatarUrl ? { avatarUrl, imageUrl: avatarUrl } : {}),
+      user: { id: user.id, name: finalName, phone: finalPhone },
+    },
   });
 };
 
@@ -446,6 +549,7 @@ export const reviewTeacherApplication = async (req, res, next) => {
 
   const updatedApplication = await prisma.$transaction(async (transaction) => {
     const reviewedAt = new Date();
+    const priorHistory = Array.isArray(application.statusHistory) ? application.statusHistory : [];
     const review = await transaction.teacherProfile.updateMany({
       where: { id: applicationId, approvalStatus: teacherApprovalStatuses.PENDING },
       data: {
@@ -453,15 +557,40 @@ export const reviewTeacherApplication = async (req, res, next) => {
         reviewedBy: req.authUser.id,
         reviewedAt,
         rejectionReason: status === teacherApprovalStatuses.REJECTED ? reason : null,
-        statusHistory: [...application.statusHistory, { status, reason: reason || null, reviewedBy: req.authUser.id, reviewedAt: reviewedAt.toISOString() }],
+        statusHistory: [
+          ...priorHistory,
+          {
+            status,
+            reason: reason || null,
+            reviewedBy: req.authUser.id,
+            occurredAt: reviewedAt.toISOString(),
+            reviewedAt: reviewedAt.toISOString(),
+          },
+        ],
       },
     });
 
     if (!review.count) throw new AppError(messages.teacher.applicationAlreadyExists, 409, "ALREADY_REVIEWED");
-    await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "teacher_application_reviewed", entityId: applicationId, details: { status, reason: reason || "" } } });
+    await transaction.auditLog.create({
+      data: {
+        actorId: req.authUser.id,
+        action: "teacher_application_reviewed",
+        entityType: "teacher_application",
+        entityId: applicationId,
+        details: { status, reason: reason || "" },
+      },
+    });
     const updated = await transaction.teacherProfile.findUnique({
       where: { id: applicationId },
-      include: { offerings: true },
+      include: {
+        user: { select: { id: true, name: true, phone: true, roles: true } },
+        offerings: {
+          include: {
+            track: { select: { id: true, system: true, stage: true, grade: true, name: true, isActive: true } },
+            subject: { select: { id: true, name: true, isActive: true } },
+          },
+        },
+      },
     });
     await fanoutNotification({
       userIds: [updated.userId], managerRoles: notificationManagers,
@@ -471,67 +600,170 @@ export const reviewTeacherApplication = async (req, res, next) => {
     return updated;
   });
 
+  const { user: reviewedOwner, ...reviewedProfileRest } = updatedApplication;
+  const formattedReview = reviewedOwner
+    ? formatTeacherProfile({ ...reviewedProfileRest, userId: reviewedOwner }, true)
+    : formatTeacherProfile(updatedApplication);
+
   return res.status(200).json({
     message:
       status === teacherApprovalStatuses.APPROVED
         ? messages.teacher.approved
         : messages.teacher.rejected,
     success: true,
-    data: formatTeacherProfile(updatedApplication),
+    data: formattedReview,
   });
 };
 
-// List approved teachers for public discovery.
+// List approved teachers for public discovery and track-isolated student browsing.
 export const getPublicTeachers = async (req, res) => {
-  const { page, limit } = req.validatedQuery;
-  const skip = (page - 1) * limit;
+  const query = req.validatedQuery || {};
+  const page = query.page ?? 1;
+  const pageSize = query.pageSize ?? query.limit ?? 20;
+  const { subjectId, minRating, hasFreeLessons, q, sort = "newest" } = query;
+  const effectiveTrackId =
+    req.authUser?.roles === roles.STUDENT
+      ? (req.authUser.trackId ?? null)
+      : (query.trackId ?? null);
+  const now = new Date();
+
+  const offeringFilter = {
+    track: { is: { isActive: true } },
+    subject: { is: { isActive: true } },
+    ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
+    ...(subjectId ? { subjectId } : {}),
+  };
+
   const where = {
     approvalStatus: teacherApprovalStatuses.APPROVED,
     user: { is: { roles: roles.TEACHER, status: userStatuses.ACTIVE } },
+    ...((effectiveTrackId || subjectId) ? { offerings: { some: offeringFilter } } : {}),
+    ...(q
+      ? {
+          OR: [
+            { user: { is: { name: { contains: q, mode: "insensitive" } } } },
+            { bio: { contains: q, mode: "insensitive" } },
+            { offerings: { some: { subject: { is: { name: { contains: q, mode: "insensitive" } } } } } },
+          ],
+        }
+      : {}),
   };
-  const [teachers, total] = await Promise.all([
-    TeacherProfile.findMany({
-      where,
-      select: {
-        id: true,
-        userId: true,
-        bio: true,
-        profileImage: true,
-        createdAt: true,
-        user: { select: { id: true, name: true } },
-        offerings: {
-          where: {
-            track: { is: { isActive: true } },
-            subject: { is: { isActive: true } },
-          },
-          include: {
-            track: { select: { id: true, system: true, stage: true, grade: true, name: true } },
-            subject: { select: { id: true, name: true } },
-          },
+
+  const teachers = await TeacherProfile.findMany({
+    where,
+    select: {
+      id: true,
+      userId: true,
+      bio: true,
+      profileImage: true,
+      createdAt: true,
+      user: { select: { id: true, name: true } },
+      offerings: {
+        where: {
+          track: { is: { isActive: true } },
+          subject: { is: { isActive: true } },
+          ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
+        },
+        include: {
+          track: { select: { id: true, system: true, stage: true, grade: true, name: true } },
+          subject: { select: { id: true, name: true } },
         },
       },
-      orderBy: { createdAt: "desc" },
-      skip,
-      take: limit,
-    }),
-    TeacherProfile.count({ where }),
-  ]);
-  const data = teachers.map(({ user, ...profile }) =>
-    formatTeacherProfile({ ...profile, userId: user }, true)
-  );
-  const summaries = teachers.length ? await prisma.teacherRating.groupBy({
-    by: ["teacherId"],
-    where: { teacherId: { in: teachers.map(({ userId }) => userId) } },
-    _count: { _all: true },
-    _avg: { stars: true },
-  }) : [];
-  const ratings = new Map(summaries.map((summary) => [summary.teacherId, summary]));
-  const items = data.map((profile) => {
-    const summary = ratings.get(profile.userId.id);
-    const ratingCount = summary?._count._all ?? 0;
-    const subjects = [...new Map((profile.offerings || []).map(({ subjectId }) => [subjectId.id, subjectId])).values()];
-    return { id: profile.userId.id, name: profile.userId.name, photoUrl: profile.profileImage?.url ?? null, bioExcerpt: profile.bio, subjects, ratingCount, ratingAverage: ratingCount >= 3 ? Number(summary._avg.stars.toFixed(2)) : null };
+    },
+    orderBy: { createdAt: "desc" },
   });
+
+  const teacherIds = teachers.map(({ userId }) => userId);
+  const [summaries, metrics] = await Promise.all([
+    teacherIds.length
+      ? prisma.teacherRating.groupBy({
+          by: ["teacherId"],
+          where: { teacherId: { in: teacherIds } },
+          _count: { _all: true },
+          _avg: { stars: true },
+        })
+      : [],
+    buildTeacherBrowseMetrics(teacherIds, effectiveTrackId, subjectId, now),
+  ]);
+  const ratings = new Map(summaries.map((summary) => [summary.teacherId, summary]));
+
+  let combined = teachers.map(({ user, ...profile }) => {
+    const formatted = formatTeacherProfile({ ...profile, userId: user }, true);
+    const summary = ratings.get(user.id);
+    const ratingCount = summary?._count._all ?? 0;
+    const ratingAverage = ratingCount >= 3 ? Number(summary._avg.stars.toFixed(2)) : null;
+    const metric = metrics.get(user.id) ?? { startingPrice: null, hasFreeLessons: false };
+    const subjects = [
+      ...new Map(
+        (formatted.offerings || [])
+          .filter(({ subjectId: sub }) => sub?.id)
+          .map(({ subjectId: sub }) => [sub.id, { id: sub.id, name: sub.name }])
+      ).values(),
+    ];
+    const createdAtIso = (profile.createdAt ? new Date(profile.createdAt) : now).toISOString();
+    const item = {
+      id: user.id,
+      name: user.name,
+      photoUrl: profile.profileImage?.url ?? null,
+      bioExcerpt: (profile.bio || "").slice(0, 180),
+      subjects,
+      ratingCount,
+      ratingAverage,
+      startingPrice: metric.startingPrice,
+      hasFreeLessons: metric.hasFreeLessons,
+      createdAt: createdAtIso,
+    };
+    return {
+      raw: {
+        ...formatted,
+        ratingCount,
+        ratingAverage,
+        startingPrice: metric.startingPrice,
+        hasFreeLessons: metric.hasFreeLessons,
+      },
+      item,
+      createdAtMs: profile.createdAt ? new Date(profile.createdAt).getTime() : 0,
+    };
+  });
+
+  if (minRating !== undefined) {
+    combined = combined.filter(
+      ({ item }) => item.ratingAverage !== null && item.ratingAverage >= minRating
+    );
+  }
+  if (hasFreeLessons !== undefined) {
+    combined = combined.filter(({ item }) => item.hasFreeLessons === hasFreeLessons);
+  }
+
+  if (sort === "rating") {
+    combined.sort(
+      (a, b) =>
+        (b.item.ratingAverage ?? -1) - (a.item.ratingAverage ?? -1) ||
+        b.item.ratingCount - a.item.ratingCount ||
+        b.createdAtMs - a.createdAtMs
+    );
+  } else if (sort === "priceAsc") {
+    combined.sort(
+      (a, b) =>
+        (a.item.startingPrice ?? Number.MAX_SAFE_INTEGER) -
+          (b.item.startingPrice ?? Number.MAX_SAFE_INTEGER) ||
+        b.createdAtMs - a.createdAtMs
+    );
+  } else if (sort === "priceDesc") {
+    combined.sort(
+      (a, b) =>
+        (b.item.startingPrice ?? -1) - (a.item.startingPrice ?? -1) ||
+        b.createdAtMs - a.createdAtMs
+    );
+  } else {
+    combined.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }
+
+  const total = combined.length;
+  const skip = (page - 1) * pageSize;
+  const sliced = combined.slice(skip, skip + pageSize);
+  const data = sliced.map(({ raw }) => raw);
+  const items = sliced.map(({ item }) => item);
 
   return res.status(200).json({
     message: messages.teacher.fetchedSuccessfully,
@@ -540,18 +772,25 @@ export const getPublicTeachers = async (req, res) => {
     data,
     items,
     page,
-    pageSize: limit,
+    pageSize,
     total,
-    serverNow: new Date(),
-    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    serverNow: now.toISOString(),
+    pagination: { page, limit: pageSize, total, pages: Math.ceil(total / pageSize) },
   });
 };
 
-// Get one approved teacher's public profile by user ID.
+// Get one approved teacher's public profile and published track-scoped courses by user ID.
 export const getPublicTeacherProfile = async (req, res, next) => {
+  const teacherId = req.validatedParams.teacherId;
+  const now = new Date();
+  const effectiveTrackId =
+    req.authUser?.roles === roles.STUDENT
+      ? (req.authUser.trackId ?? null)
+      : (req.validatedQuery?.trackId ?? null);
+
   const profile = await TeacherProfile.findFirst({
     where: {
-      userId: req.validatedParams.teacherId,
+      userId: teacherId,
       approvalStatus: teacherApprovalStatuses.APPROVED,
       user: { is: { roles: roles.TEACHER, status: userStatuses.ACTIVE } },
     },
@@ -566,6 +805,7 @@ export const getPublicTeacherProfile = async (req, res, next) => {
         where: {
           track: { is: { isActive: true } },
           subject: { is: { isActive: true } },
+          ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
         },
         include: {
           track: { select: { id: true, system: true, stage: true, grade: true, name: true } },
@@ -576,16 +816,157 @@ export const getPublicTeacherProfile = async (req, res, next) => {
   });
 
   if (!profile) {
-    return next(new AppError(messages.teacher.profileNotFound, 404));
+    return next(new AppError(messages.teacher.profileNotFound, 404, "TEACHER_NOT_FOUND"));
   }
 
   const { user, ...profileData } = profile;
-  const summary = await prisma.teacherRating.aggregate({ where: { teacherId: user.id }, _count: { _all: true }, _avg: { stars: true } });
+  const [summary, rawCourses, approvedPurchase] = await Promise.all([
+    prisma.teacherRating.aggregate({ where: { teacherId: user.id }, _count: { _all: true }, _avg: { stars: true } }),
+    prisma?.course?.findMany
+      ? prisma.course.findMany({
+          where: {
+            teacherId: user.id,
+            ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
+            track: { is: { isActive: true } },
+            subject: { is: { isActive: true } },
+            lessons: { some: { status: lessonStatuses.PUBLISHED } },
+          },
+          select: {
+            id: true,
+            subject: { select: { id: true, name: true } },
+            track: { select: { id: true, name: true, system: true, stage: true, grade: true } },
+            lessons: {
+              where: { status: lessonStatuses.PUBLISHED },
+              orderBy: [{ availableFrom: "asc" }, { createdAt: "asc" }],
+              select: {
+                id: true,
+                title: true,
+                isFree: true,
+                availableFrom: true,
+                availableUntil: true,
+                publishedAt: true,
+                createdAt: true,
+              },
+            },
+            products: {
+              where: { isActive: true },
+              orderBy: { createdAt: "asc" },
+              select: {
+                id: true,
+                name: true,
+                type: true,
+                courseId: true,
+                lessonId: true,
+                price: true,
+                announcedLessonCount: true,
+                isActive: true,
+              },
+            },
+          },
+          orderBy: { createdAt: "asc" },
+        })
+      : [],
+    req.authUser?.roles === roles.STUDENT && prisma?.order?.findFirst
+      ? prisma.order.findFirst({
+          where: { studentId: req.authUser.id, teacherId: user.id, status: orderStatuses.APPROVED },
+          select: { id: true },
+        })
+      : null,
+  ]);
+
+  let startingPrice = null;
+  let hasFreeLessons = false;
+  const courses = [];
+  for (const course of rawCourses) {
+    if (!course.lessons.length) continue;
+    const lessons = course.lessons.map((lesson) => {
+      const availability = computeLessonAvailability(lesson, now);
+      const fallbackDate = (lesson.publishedAt || lesson.createdAt || now).toISOString();
+      if (lesson.isFree && availability !== "ended") hasFreeLessons = true;
+      return {
+        id: lesson.id,
+        title: lesson.title,
+        availableFrom: lesson.availableFrom ? new Date(lesson.availableFrom).toISOString() : fallbackDate,
+        availableUntil: lesson.availableUntil ? new Date(lesson.availableUntil).toISOString() : fallbackDate,
+        availability,
+        access: lesson.isFree ? "free" : "paid",
+      };
+    });
+
+    const products = [];
+    for (const product of course.products) {
+      const pricing = await calculateProductPricing(product, now);
+      const priceNow = Math.round(pricing.currentPrice);
+      if (pricing.isPurchasable && (startingPrice === null || priceNow < startingPrice)) {
+        startingPrice = priceNow;
+      }
+      products.push({
+        id: product.id,
+        name: product.name,
+        kind: product.type === productTypes.LESSON ? "lesson" : "bundle",
+        ...(product.lessonId ? { lessonId: product.lessonId } : {}),
+        pricing: {
+          priceNow,
+          announcedCount: pricing.announcedLessonCount,
+          ...(product.type === productTypes.PACKAGE ? { remainingCount: pricing.remainingLessonCount } : {}),
+          purchasable: pricing.isPurchasable,
+        },
+      });
+    }
+
+    courses.push({
+      id: course.id,
+      subject: { id: course.subject.id, name: course.subject.name },
+      track: {
+        id: course.track.id,
+        name: course.track.name,
+        system: toTargetSystem(course.track.system),
+        stage: toTargetStage(course.track.stage),
+        grade: course.track.grade,
+      },
+      lessons,
+      products,
+    });
+  }
+
   const ratingCount = summary._count._all;
+  const ratingAverage = ratingCount >= 3 ? Number(summary._avg.stars.toFixed(2)) : null;
+  const formatted = formatTeacherProfile({ ...profileData, userId: user }, true);
+  const subjects = [
+    ...new Map(
+      (formatted.offerings || [])
+        .filter(({ subjectId: sub }) => sub?.id)
+        .map(({ subjectId: sub }) => [sub.id, { id: sub.id, name: sub.name }])
+    ).values(),
+  ];
+  const createdAtIso = (profile.createdAt ? new Date(profile.createdAt) : now).toISOString();
+  const canRate = req.authUser?.roles === roles.STUDENT ? Boolean(approvedPurchase) : undefined;
+
   return res.status(200).json({
     message: messages.teacher.fetchedSuccessfully,
     success: true,
-    data: { ...formatTeacherProfile({ ...profileData, userId: user }, true), ratingCount, ratingAverage: ratingCount >= 3 ? Number(summary._avg.stars.toFixed(2)) : null },
-    serverNow: new Date(),
+    id: user.id,
+    name: user.name,
+    photoUrl: profile.profileImage?.url ?? null,
+    bio: profile.bio || "",
+    bioExcerpt: (profile.bio || "").slice(0, 180),
+    subjects,
+    ratingCount,
+    ratingAverage,
+    startingPrice,
+    hasFreeLessons,
+    createdAt: createdAtIso,
+    courses,
+    ...(canRate !== undefined ? { canRate } : {}),
+    serverNow: now.toISOString(),
+    data: {
+      ...formatted,
+      ratingCount,
+      ratingAverage,
+      startingPrice,
+      hasFreeLessons,
+      courses,
+      ...(canRate !== undefined ? { canRate } : {}),
+    },
   });
 };

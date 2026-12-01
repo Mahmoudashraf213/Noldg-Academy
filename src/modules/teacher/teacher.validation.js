@@ -72,11 +72,23 @@ export const reviewTeacherApplicationSchema = joi.object({
     teacherApprovalStatuses.APPROVED,
     teacherApprovalStatuses.REJECTED
   ).required(),
-  reason: joi.string().trim().max(1000).when("status", { is: teacherApprovalStatuses.REJECTED, then: joi.required(), otherwise: joi.optional() }),
+  reason: joi.string().trim().min(3).max(1000).when("status", { is: teacherApprovalStatuses.REJECTED, then: joi.required(), otherwise: joi.allow("").optional() }),
 });
 
-// Validate pagination for the public list of teachers.
+// Validate filters, sorting, and pagination for teacher discovery.
 export const getTeachersSchema = joi.object({
   page: generalFields.page.default(1),
   limit: generalFields.limit.default(20),
+  pageSize: generalFields.limit.optional(),
+  trackId: generalFields.objectId.optional(),
+  subjectId: generalFields.objectId.optional(),
+  minRating: joi.number().min(0).max(5).optional(),
+  hasFreeLessons: joi.boolean().optional(),
+  q: joi.string().trim().allow("").max(255).optional(),
+  sort: joi.string().valid("rating", "newest", "priceAsc", "priceDesc").default("newest"),
+});
+
+// Validate optional track filter when viewing a public teacher profile.
+export const getTeacherDetailQuerySchema = joi.object({
+  trackId: generalFields.objectId.optional(),
 });

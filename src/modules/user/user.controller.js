@@ -3,6 +3,7 @@ import { fanoutNotification, notificationManagers } from "../notification/notifi
 import { messages } from "../../utils/constant/messages.js";
 import {
   deviceStatuses,
+  orderStatuses,
   roles,
   userStatuses,
 } from "../../utils/constant/enum.js";
@@ -77,6 +78,17 @@ export const createAdmin = async (req, res, next) => {
         isVerified: true,
       },
     });
+    if (req.authUser?.id && transaction.auditLog?.create) {
+      await transaction.auditLog.create({
+        data: {
+          actorId: req.authUser.id,
+          action: "admin_created",
+          entityType: "user",
+          entityId: created.id,
+          details: { name: created.name, phone: created.phone },
+        },
+      });
+    }
     await fanoutNotification({
       userIds: [created.id], managerRoles: [roles.SUPER_ADMIN],
       type: "account_created", title: "Admin account created", body: created.name,
@@ -88,6 +100,12 @@ export const createAdmin = async (req, res, next) => {
   return res.status(201).json({
     message: messages.user.accountCreated,
     success: true,
+    id: admin.id,
+    name: admin.name,
+    phone: admin.phone,
+    role: admin.roles,
+    status: admin.status,
+    createdAt: admin.createdAt.toISOString(),
     data: publicUser(admin),
   });
 };
@@ -130,19 +148,155 @@ export const getUsers = async (req, res) => {
 export const getAdmins = async (req, res) => {
   const page = req.validatedQuery.page;
   const pageSize = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
-  const where = { roles: { in: [roles.ADMIN, roles.SUPER_ADMIN] } };
+  const { status, q } = req.validatedQuery;
+  const where = {
+    roles: { in: [roles.ADMIN, roles.SUPER_ADMIN] },
+    ...(status && { status }),
+    ...(q && { OR: ["name", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
+  };
   const [users, total] = await Promise.all([
     User.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
     User.count({ where }),
   ]);
-  return res.status(200).json({ items: users.map(({ id, name, phone, roles: role, status, createdAt }) => ({ id, name, phone, role, status, createdAt })), page, pageSize, total });
+  return res.status(200).json({
+    items: users.map(({ id, name, phone, roles: role, status: accountStatus, createdAt }) => ({
+      id,
+      name,
+      phone,
+      role,
+      status: accountStatus,
+      createdAt: createdAt.toISOString(),
+    })),
+    page,
+    pageSize,
+    total,
+  });
+};
+
+// List students for admin management with search, track, status, device count, and pagination.
+export const listAdminStudents = async (req, res) => {
+  const page = req.validatedQuery.page;
+  const pageSize = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
+  const skip = (page - 1) * pageSize;
+  const { status, q, trackId } = req.validatedQuery;
+  const where = {
+    roles: roles.STUDENT,
+    ...(status && { status }),
+    ...(trackId && { trackId }),
+    ...(q && {
+      OR: ["name", "phone", "parentPhone"].map((field) => ({
+        [field]: { contains: q, mode: "insensitive" },
+      })),
+    }),
+  };
+
+  const [students, total] = await Promise.all([
+    User.findMany({
+      where,
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        parentPhone: true,
+        status: true,
+        createdAt: true,
+        track: { select: { id: true, name: true } },
+        _count: { select: { devices: { where: { revokedAt: null } } } },
+      },
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: pageSize,
+    }),
+    User.count({ where }),
+  ]);
+
+  const items = students.map((student) => ({
+    id: student.id,
+    name: student.name,
+    phone: student.phone,
+    ...(student.parentPhone ? { parentPhone: student.parentPhone } : {}),
+    status: student.status,
+    track: student.track ? { id: student.track.id, name: student.track.name } : null,
+    deviceCount: student._count.devices,
+    createdAt: student.createdAt.toISOString(),
+  }));
+
+  return res.status(200).json({ items, page, pageSize, total });
+};
+
+// Get full student detail for admin management (profile, track, registered devices, order counts).
+export const getAdminStudentById = async (req, res, next) => {
+  const { studentId } = req.validatedParams;
+  const [student, orderGroups] = await Promise.all([
+    User.findFirst({
+      where: { id: studentId, roles: roles.STUDENT },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        parentPhone: true,
+        status: true,
+        suspensionReason: true,
+        activeDeviceId: true,
+        createdAt: true,
+        track: { select: { id: true, name: true } },
+        devices: {
+          where: { revokedAt: null },
+          orderBy: { lastSeenAt: "desc" },
+        },
+      },
+    }),
+    prisma.order.groupBy({
+      by: ["status"],
+      where: { studentId },
+      _count: { _all: true },
+    }),
+  ]);
+
+  if (!student) {
+    return next(new AppError(messages.user.notExist, 404, "NOT_FOUND"));
+  }
+
+  const counts = { total: 0, completed: 0, pending: 0, rejected: 0 };
+  for (const group of orderGroups) {
+    const count = group._count._all;
+    counts.total += count;
+    if (group.status === orderStatuses.APPROVED) counts.completed += count;
+    else if (group.status === orderStatuses.PENDING_PAYMENT || group.status === orderStatuses.PENDING_REVIEW) counts.pending += count;
+    else if (group.status === orderStatuses.REJECTED) counts.rejected += count;
+  }
+
+  const devices = student.devices.map((device) => ({
+    id: device.id,
+    label: device.label || deriveDeviceLabel(device.userAgent),
+    firstSeenAt: (device.createdAt || device.lastSeenAt || new Date()).toISOString(),
+    lastSeenAt: (device.lastSeenAt || device.createdAt || new Date()).toISOString(),
+    current: Boolean(student.activeDeviceId && device.deviceId === student.activeDeviceId && device.status === deviceStatuses.ACTIVE),
+  }));
+
+  return res.status(200).json({
+    id: student.id,
+    name: student.name,
+    phone: student.phone,
+    ...(student.parentPhone ? { parentPhone: student.parentPhone } : {}),
+    status: student.status,
+    ...(student.suspensionReason ? { suspensionReason: student.suspensionReason } : {}),
+    track: student.track ? { id: student.track.id, name: student.track.name } : null,
+    createdAt: student.createdAt.toISOString(),
+    devices,
+    orderCounts: counts,
+  });
 };
 
 // Get one user's account and profile.
 export const getUserById = async (req, res, next) => {
   const user = await User.findUnique({
     where: { id: req.validatedParams.userId },
-    include: { track: true, devices: true, teacherProfile: { select: { id: true, bio: true, profileImage: true, approvalStatus: true, rejectionReason: true, statusHistory: true } } },
+    include: {
+      track: true,
+      devices: { where: { revokedAt: null }, orderBy: { lastSeenAt: "desc" } },
+      teacherProfile: { select: { id: true, bio: true, profileImage: true, approvalStatus: true, rejectionReason: true, statusHistory: true } },
+    },
   });
 
   if (!user) {
@@ -167,18 +321,24 @@ export const updateUserStatus = async (req, res, next) => {
   const user = await User.findUnique({ where: { id: userId } });
 
   if (!user) {
-    return next(new AppError(messages.user.notExist, 404));
+    return next(new AppError(messages.user.notExist, 404, "NOT_FOUND"));
   }
 
-  // Only a super admin may manage another super admin account.
+  // Only a super admin may manage another admin or super admin account.
   if (req.authUser.roles !== roles.SUPER_ADMIN && ([roles.ADMIN, roles.SUPER_ADMIN].includes(user.roles) || userId === req.authUser.id)) {
-    return next(new AppError(messages.user.unauthorized, 403));
+    return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
   }
 
   if (user.status === status) {
     return res.status(200).json({
       message: messages.user.updated,
       success: true,
+      id: user.id,
+      name: user.name,
+      phone: user.phone,
+      role: user.roles,
+      status: user.status,
+      ...(user.createdAt ? { createdAt: user.createdAt.toISOString() } : {}),
       data: publicUser(user),
     });
   }
@@ -206,9 +366,25 @@ export const updateUserStatus = async (req, res, next) => {
       where: { userId, status: deviceStatuses.ACTIVE },
       data: { status: deviceStatuses.INACTIVE },
     });
-    if (status === userStatuses.SUSPENDED) await transaction.playbackSession.updateMany({ where: { studentId: userId, status: "active" }, data: { status: "closed", closedAt: new Date() } });
+    if (status === userStatuses.SUSPENDED) {
+      if (transaction.refreshToken?.updateMany) {
+        await transaction.refreshToken.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+      await transaction.playbackSession.updateMany({ where: { studentId: userId, status: "active" }, data: { status: "closed", closedAt: new Date() } });
+    }
 
-    await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "user_status_changed", entityId: userId, details: { from: user.status, to: status, reason: req.body.reason || "" } } });
+    await transaction.auditLog.create({
+      data: {
+        actorId: req.authUser.id,
+        action: "user_status_changed",
+        entityType: "user",
+        entityId: userId,
+        details: { from: user.status, to: status, reason: req.body.reason || "" },
+      },
+    });
 
     await fanoutNotification({
       userIds: [userId], managerRoles: notificationManagers,
@@ -225,6 +401,12 @@ export const updateUserStatus = async (req, res, next) => {
   return res.status(200).json({
     message: messages.user.updated,
     success: true,
+    id: updatedUser.id,
+    name: updatedUser.name,
+    phone: updatedUser.phone,
+    role: updatedUser.roles,
+    status: updatedUser.status,
+    ...(updatedUser.createdAt ? { createdAt: updatedUser.createdAt.toISOString() } : {}),
     data: publicUser(updatedUser),
   });
 };

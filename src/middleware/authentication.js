@@ -36,6 +36,7 @@ export const isAuthenticated = ({ streamTicket = false } = {}) => {
         name: true,
         phone: true,
         parentPhone: true,
+        trackId: true,
         isVerified: true,
         status: true,
         sessionVersion: true,
@@ -84,5 +85,19 @@ export const isAuthenticated = ({ streamTicket = false } = {}) => {
     if (streamTicket) req.streamAuthPayload = payload;
 
     next();
+  };
+};
+
+// Attach req.authUser when a bearer/token header is supplied; allow public visitors when absent.
+export const optionalAuth = () => {
+  const authenticator = isAuthenticated();
+  return (req, res, next) => {
+    const authorization = req.headers.authorization;
+    const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1] || req.headers.token;
+    if (!token) {
+      req.authUser = null;
+      return next();
+    }
+    return authenticator(req, res, next);
   };
 };

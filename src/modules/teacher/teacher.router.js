@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { rateLimit } from "../../middleware/rate-limit.js";
-import { isAuthenticated } from "../../middleware/authentication.js";
+import { isAuthenticated, optionalAuth } from "../../middleware/authentication.js";
 import { isAuthorized } from "../../middleware/autheraization.js";
 import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
@@ -18,6 +18,7 @@ import {
 } from "./teacher.controller.js";
 import {
   getTeacherApplicationsSchema,
+  getTeacherDetailQuerySchema,
   getTeachersSchema,
   parseTeacherOfferings,
   reviewTeacherApplicationSchema,
@@ -132,17 +133,20 @@ teacherRouter.post(
   asyncHandler(reviewTeacherApplication)
 );
 
-// Publicly list and view approved teachers.
+// Publicly list and view approved teachers (isolated to student track when authenticated as student).
 teacherRouter.get("/:teacherId/rating/me", isAuthenticated(), isAuthorized([roles.STUDENT]), isValid(teacherIdSchema, "params"), asyncHandler(getMyTeacherRating));
 teacherRouter.put("/:teacherId/rating", isAuthenticated(), isAuthorized([roles.STUDENT]), isValid(teacherIdSchema, "params"), isValid(saveRatingSchema), asyncHandler(saveRating));
 teacherRouter.get(
   "/",
+  optionalAuth(),
   isValid(getTeachersSchema, "query"),
   asyncHandler(getPublicTeachers)
 );
 teacherRouter.get(
   "/:teacherId",
+  optionalAuth(),
   isValid(teacherIdSchema, "params"),
+  isValid(getTeacherDetailQuerySchema, "query"),
   asyncHandler(getPublicTeacherProfile)
 );
 

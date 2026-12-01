@@ -4,8 +4,21 @@ import { isAuthorized } from "../../middleware/autheraization.js";
 import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { roles } from "../../utils/constant/enum.js";
-import { createAdmin, getAdmins } from "../user/user.controller.js";
-import { createAdminSchema, getUsersSchema } from "../user/user.validation.js";
+import {
+  createAdmin,
+  getAdmins,
+  getAdminStudentById,
+  listAdminStudents,
+  updateUserStatus,
+} from "../user/user.controller.js";
+import {
+  adminStudentIdSchema,
+  adminStudentsQuerySchema,
+  createAdminSchema,
+  getUsersSchema,
+  updateUserStatusSchema,
+  userIdSchema,
+} from "../user/user.validation.js";
 import auditRouter from "../audit/audit.router.js";
 import {
   approveDeviceChangeRequest,
@@ -48,6 +61,19 @@ adminRouter.post(
   isValid(rejectDeviceChangeSchema),
   asyncHandler(rejectDeviceChangeRequest)
 );
+// Account-manager student management routes.
+adminRouter.get(
+  "/students",
+  isAccountManager,
+  isValid(adminStudentsQuerySchema, "query"),
+  asyncHandler(listAdminStudents)
+);
+adminRouter.get(
+  "/students/:studentId",
+  isAccountManager,
+  isValid(adminStudentIdSchema, "params"),
+  asyncHandler(getAdminStudentById)
+);
 adminRouter.post(
   "/students/:studentId/devices/:deviceId/revoke",
   isAccountManager,
@@ -58,6 +84,13 @@ adminRouter.post(
 // Super-admin account and audit routes.
 adminRouter.get("/admins", isSuperAdmin, isValid(getUsersSchema, "query"), asyncHandler(getAdmins));
 adminRouter.post("/admins", isSuperAdmin, isValid(createAdminSchema), asyncHandler(createAdmin));
+adminRouter.patch(
+  "/admins/:userId/status",
+  isSuperAdmin,
+  isValid(userIdSchema, "params"),
+  isValid(updateUserStatusSchema),
+  asyncHandler(updateUserStatus)
+);
 adminRouter.use("/audit-logs", isSuperAdmin, auditRouter);
 
 export default adminRouter;

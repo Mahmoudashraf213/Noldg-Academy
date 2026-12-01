@@ -28,7 +28,10 @@ test("rejected teacher can resubmit contact details without losing review histor
     const res = { status() { return this; }, json(value) { return value; } };
     const result = await applyAsTeacher({ authUser: { id: "teacher", roles: "teacher", name: "Teacher", phone: "01099999999" }, body }, res, (error) => { if (error) throw error; });
     assert.equal(savedUser.phone, body.phone);
-    assert.deepEqual(result.data.statusHistory, history);
+    assert.equal(result.data.statusHistory.length, 2);
+    assert.deepEqual(result.data.statusHistory[0], history[0]);
+    assert.equal(result.data.statusHistory[1].status, "pending");
+    assert.ok(result.data.statusHistory[1].occurredAt);
     assert.equal(result.data.approvalStatus, "pending");
   } finally {
     [prisma.trackSubject.findMany, prisma.teacherProfile.findUnique, prisma.user.findFirst, prisma.$transaction] = originals;

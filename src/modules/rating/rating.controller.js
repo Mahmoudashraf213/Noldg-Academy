@@ -27,21 +27,24 @@ export const saveRating = async (req, res) => {
       where: { studentId, teacherId, status: orderStatuses.APPROVED },
       select: { id: true },
     });
-    if (!purchase) throw new AppError(messages.rating.purchaseRequired, 403);
+    if (!purchase) throw new AppError(messages.rating.purchaseRequired, 403, "RATING_NOT_ALLOWED");
     const existing = await transaction.teacherRating.findUnique({ where: { studentId_teacherId: { studentId, teacherId } } });
     const stars = req.body.stars;
     const comment = "";
-    if (existing && existing.stars === stars && existing.comment === comment) return existing;
+    if (existing && existing.stars === stars && existing.comment === comment) {
+      return { id: existing.id, studentId: existing.studentId, teacherId: existing.teacherId, stars: existing.stars, createdAt: existing.createdAt, updatedAt: existing.updatedAt };
+    }
     const saved = await transaction.teacherRating.upsert({
       where: { studentId_teacherId: { studentId, teacherId } },
       create: { studentId, teacherId, stars, comment },
       update: { stars, comment },
+      select: { id: true, studentId: true, teacherId: true, stars: true, createdAt: true, updatedAt: true },
     });
     await fanoutNotification({
       userIds: [teacherId], managerRoles: notificationManagers,
       type: existing ? "teacher_rating_updated" : "teacher_rated",
       title: existing ? "Teacher rating updated" : "New teacher rating",
-      body: `${stars}/5${comment ? `: ${comment}` : ""}`,
+      body: `${stars}/5`,
       entityId: teacherId, eventKey: `teacher_rating:${saved.id}:${saved.updatedAt.toISOString()}`,
     }, transaction);
     return saved;
@@ -66,7 +69,8 @@ export const getTeacherRatings = async (req, res) => {
       }),
       transaction.teacherRating.aggregate({ where, _avg: { stars: true }, _count: { _all: true } }),
     ]);
-    return { ratings, total: summary._count._all, averageStars: Number((summary._avg.stars ?? 0).toFixed(2)) };
+    const total = summary._count._all;
+    return { ratings, total, averageStars: total >= 3 ? Number((summary._avg.stars ?? 0).toFixed(2)) : null };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 15000, timeout: 60000 });
   return res.status(200).json({
     message: messages.rating.fetchedSuccessfully,
