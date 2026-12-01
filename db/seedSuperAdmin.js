@@ -22,7 +22,7 @@ const createSuperAdmin = async () => {
     phone: process.env.SUPER_ADMIN_PHONE,
     password: process.env.SUPER_ADMIN_PASSWORD,
   };
-  const { error, value } = registerSchema.validate(account, { abortEarly: false });
+  const { error, value } = registerSchema.fork(["trackId"], (field) => field.optional()).validate(account, { abortEarly: false });
 
   if (error) {
     throw new Error(messages.setup.invalidAccountData);

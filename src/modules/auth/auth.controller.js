@@ -83,6 +83,7 @@ export const register = async (req, res, next) => {
   if (!track) return next(new AppError(messages.academic.trackNotExist, 404));
 
   const hashedPassword = await bcrypt.hash(password, 10);
+  const skipEmailVerification = process.env.SKIP_EMAIL_VERIFICATION === "true";
   const user = await prisma.$transaction(async (transaction) => {
     const created = await transaction.user.create({
       data: {
@@ -93,10 +94,10 @@ export const register = async (req, res, next) => {
         ...(acceptTerms && { termsAcceptedAt: new Date() }),
         password: hashedPassword,
         trackId: track.id,
-        isVerified: false,
+        isVerified: skipEmailVerification,
       },
     });
-    await createEmailOtp(created, transaction);
+    if (!skipEmailVerification) await createEmailOtp(created, transaction);
     await fanoutNotification({
       userIds: [created.id], managerRoles: notificationManagers,
       type: "account_created", title: "Student account created", body: created.name,
