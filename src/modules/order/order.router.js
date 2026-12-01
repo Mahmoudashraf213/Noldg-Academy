@@ -10,6 +10,7 @@ import {
   createOrderSchema,
   getMyOrdersSchema,
   getOrdersSchema,
+  optionalOrderIdempotencyHeadersSchema,
   orderIdParamsSchema,
   orderIdempotencyHeadersSchema,
 } from "./order.validation.js";
@@ -47,6 +48,7 @@ orderRouter.post(
   isAuthenticated(),
   isAccountManager,
   isValid(createManualOrderSchema),
+  isValid(optionalOrderIdempotencyHeadersSchema, "headers"),
   asyncHandler(createOrder)
 );
 orderRouter.get(

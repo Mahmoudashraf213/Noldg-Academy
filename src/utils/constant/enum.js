@@ -79,10 +79,11 @@ export const paymentStatuses = {
   REJECTED: "rejected",
 };
 
-// Distinguish paid access from an educational grant issued by an account manager.
+// Distinguish paid access from an educational grant issued by an account manager or teacher.
 export const entitlementSources = {
   PURCHASE: "purchase",
   COMPLIMENTARY: "complimentary",
+  TEACHER_GRANT: "teacher_grant",
 };
 
 // Financial entries are immutable sales or recorded manual teacher payouts.

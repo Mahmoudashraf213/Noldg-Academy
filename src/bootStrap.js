@@ -12,6 +12,7 @@ import {
   lessonRouter,
   productRouter,
   teacherRouter,
+  teacherStudentsRouter,
   userRouter,
   orderRouter,
   paymentRouter,
@@ -54,6 +55,7 @@ export const bootStrap = (app, express) => {
   app.use("/api/users", userRouter);
   app.use("/api/academic", academicRouter);
   app.use("/api/teachers", teacherRouter);
+  app.use("/api/teacher", teacherStudentsRouter);
   app.use("/api/courses", courseRouter);
   app.use("/api/lessons", lessonRouter);
   app.use("/api/products", productRouter);

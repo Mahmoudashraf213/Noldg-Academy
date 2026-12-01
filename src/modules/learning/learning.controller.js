@@ -28,24 +28,76 @@ const studentLessonWhere = (studentId, trackId) => ({
 
 const studentLessonSelect = (studentId) => ({
   id: true, courseId: true, title: true, description: true, type: true, isFree: true,
+  prerequisiteLessonId: true,
   availableFrom: true, availableUntil: true, video: true, attachments: true,
+  product: { select: { id: true } },
   progress: { where: { studentId }, select: { videoPublicId: true, durationSeconds: true, watchedSeconds: true, lastPosition: true } },
-  course: { select: { teacherId: true, subject: { select: { id: true, name: true } } } },
+  course: {
+    select: {
+      id: true,
+      teacherId: true,
+      teacher: { select: { id: true, name: true } },
+      subject: { select: { id: true, name: true } },
+    },
+  },
   assessments: { where: { type: "quiz", status: "published" }, select: { id: true, opensAt: true, closesAt: true }, take: 1 },
 });
+
+const attachmentMimeType = (attachment) => {
+  if (typeof attachment.mimeType === "string" && attachment.mimeType) return attachment.mimeType;
+  const format = String(attachment.format || "").toLowerCase();
+  if (format === "pdf") return "application/pdf";
+  if (format === "png") return "image/png";
+  if (format === "jpg" || format === "jpeg") return "image/jpeg";
+  return "application/octet-stream";
+};
 
 const formatStudentLesson = (lesson, now) => {
   const current = lesson.progress.find((item) => item.videoPublicId === lesson.video?.publicId && item.durationSeconds === Number(lesson.video?.duration));
   const progress = formatLessonProgress(current, lesson);
+  const teacherId = lesson.course.teacher?.id ?? lesson.course.teacherId;
+  const teacherName = lesson.course.teacher?.name ?? "";
+  const courseId = lesson.course.id ?? lesson.courseId;
+  const courseName = lesson.course.subject?.name ?? "";
   return {
-    id: lesson.id, courseId: lesson.courseId, teacherId: lesson.course.teacherId, subject: lesson.course.subject,
-    title: lesson.title, description: lesson.description, kind: lesson.type,
-    availableFrom: lesson.availableFrom, availableUntil: lesson.availableUntil,
+    id: lesson.id,
+    courseId,
+    teacherId,
+    subject: lesson.course.subject,
+    teacher: { id: teacherId, name: teacherName },
+    course: { id: courseId, name: courseName },
+    title: lesson.title,
+    description: lesson.description,
+    kind: lesson.type,
+    availableFrom: lesson.availableFrom,
+    availableUntil: lesson.availableUntil,
     availability: lesson.availableFrom > now ? "upcoming" : lesson.availableUntil <= now ? "ended" : "available",
+    serverNow: now,
     access: lesson.isFree ? "free" : "owned",
-    progress: { watchedPercent: progress.watchedPercentage, thresholdReached: progress.thresholdReached, lastPositionSeconds: progress.lastPosition },
-    attachments: lesson.attachments.map((attachment) => ({ id: attachmentId(attachment), name: attachment.name, sizeBytes: attachment.sizeBytes ?? null })),
-    quiz: { available: progress.thresholdReached && lesson.availableFrom <= now && lesson.availableUntil > now && lesson.assessments.length > 0 && (!lesson.assessments[0].opensAt || lesson.assessments[0].opensAt <= now) && (!lesson.assessments[0].closesAt || lesson.assessments[0].closesAt > now), ...(lesson.assessments[0] && { id: lesson.assessments[0].id }) },
+    ...(lesson.product?.id ? { productId: lesson.product.id } : {}),
+    progress: {
+      watchedPercent: progress.watchedPercentage,
+      thresholdReached: progress.thresholdReached,
+      lastPositionSeconds: progress.lastPosition,
+    },
+    attachments: (lesson.attachments ?? []).map((attachment) => ({
+      id: attachmentId(attachment),
+      name: attachment.name,
+      size: attachment.sizeBytes ?? 0,
+      sizeBytes: attachment.sizeBytes ?? null,
+      type: attachmentMimeType(attachment),
+    })),
+    quiz: {
+      available:
+        progress.thresholdReached &&
+        lesson.availableFrom <= now &&
+        lesson.availableUntil > now &&
+        lesson.assessments.length > 0 &&
+        (!lesson.assessments[0].opensAt || lesson.assessments[0].opensAt <= now) &&
+        (!lesson.assessments[0].closesAt || lesson.assessments[0].closesAt > now),
+      ...(lesson.assessments[0] && { id: lesson.assessments[0].id }),
+    },
+    prerequisiteLessonId: lesson.prerequisiteLessonId ?? null,
   };
 };
 
@@ -139,18 +191,37 @@ export const startLessonPlayback = async (req, res) => {
 // Credit plausible continuous playback once, using server time rather than client duration claims.
 export const savePlaybackHeartbeat = async (req, res) => {
   const { sequence, positionSeconds, playbackRate, isPlaying } = req.body;
+  if (!Number.isFinite(playbackRate) || playbackRate < 0.25 || playbackRate > 2) {
+    throw new AppError(messages.learning.playbackRateRejected, 400, "PLAYBACK_RATE_REJECTED");
+  }
   const result = await prisma.$transaction(async (transaction) => {
     const now = new Date();
     const session = await getActivePlaybackSession(req.authUser, req.validatedParams.sessionId, transaction, now);
-    if (sequence !== session.lastSequence + 1) throw new AppError(messages.learning.sequenceConflict, 409);
-    const elapsed = (now - session.lastHeartbeatAt) / 1000;
-    if (elapsed < 3) throw new AppError(messages.learning.heartbeatTooSoon, 429);
     const lesson = await transaction.lesson.findUnique({ where: { id: session.lessonId } });
     await assertLessonPlaybackAccess(req.authUser, lesson, transaction, now);
     if (lesson.video.publicId !== session.videoPublicId || Number(lesson.video.duration) !== session.durationSeconds) {
-      throw new AppError(messages.learning.videoChanged, 409);
+      throw new AppError(messages.learning.videoChanged, 409, "VIDEO_CHANGED");
     }
-    if (positionSeconds > session.durationSeconds) throw new AppError(messages.learning.positionInvalid, 400);
+    if (positionSeconds > session.durationSeconds) {
+      throw new AppError(messages.learning.positionInvalid, 400, "INVALID_POSITION");
+    }
+    const where = { studentId_lessonId_videoPublicId: { studentId: req.authUser.id, lessonId: lesson.id, videoPublicId: session.videoPublicId } };
+    // Allow idempotent client retries for the most recently accepted sequence without double-crediting.
+    if (sequence === session.lastSequence && session.lastSequence > 0) {
+      const progress = await transaction.lessonProgress.findUnique({ where });
+      return {
+        sessionId: session.id,
+        sequence,
+        creditedSeconds: 0,
+        expiresAt: session.expiresAt,
+        progress: formatLessonProgress(progress, lesson),
+      };
+    }
+    if (sequence !== session.lastSequence + 1) {
+      throw new AppError(messages.learning.sequenceConflict, 409, "HEARTBEAT_OUT_OF_ORDER");
+    }
+    const elapsed = (now - session.lastHeartbeatAt) / 1000;
+    if (elapsed < 3) throw new AppError(messages.learning.heartbeatTooSoon, 429, "RATE_LIMITED");
     const delta = positionSeconds - session.lastPosition;
     const budget = session.timeBudgetSeconds + elapsed * session.playbackRate;
     const continuous = session.isPlaying && playbackRate === session.playbackRate && elapsed <= maximumHeartbeatGapSeconds
@@ -168,8 +239,7 @@ export const savePlaybackHeartbeat = async (req, res) => {
         expiresAt: new Date(now.getTime() + playbackLeaseMs),
       },
     });
-    if (!update.count) throw new AppError(messages.learning.sequenceConflict, 409);
-    const where = { studentId_lessonId_videoPublicId: { studentId: req.authUser.id, lessonId: lesson.id, videoPublicId: session.videoPublicId } };
+    if (!update.count) throw new AppError(messages.learning.sequenceConflict, 409, "HEARTBEAT_OUT_OF_ORDER");
     const progress = await transaction.lessonProgress.findUnique({ where });
     const ranges = continuous
       ? mergeWatchedRanges(progress.watchedRanges, session.lastPosition, positionSeconds, session.durationSeconds)
@@ -197,7 +267,7 @@ export const closePlaybackSession = async (req, res, next) => {
   });
   if (!closed.count) {
     const session = await PlaybackSession.findFirst({ where: { id: req.validatedParams.sessionId, studentId: req.authUser.id, authSessionVersion: req.authUser.sessionVersion, status: "closed" }, select: { id: true } });
-    if (!session) return next(new AppError(messages.learning.sessionNotActive, 409));
+    if (!session) return next(new AppError(messages.learning.sessionReplaced, 409, "PLAYBACK_SESSION_REPLACED"));
   }
   return res.status(200).json({ message: messages.learning.sessionClosed, success: true });
 };

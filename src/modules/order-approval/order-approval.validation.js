@@ -17,6 +17,14 @@ export const reviewOrderSchema = joi.object({
   }),
 });
 
+export const approveOrderBodySchema = joi.object({
+  receivedBy: generalFields.objectId.optional(),
+});
+
+export const rejectOrderBodySchema = joi.object({
+  reason: joi.string().trim().min(1).max(1000).required(),
+});
+
 // Validate pagination and unread filtering for an account manager's notifications.
 export const getOrderNotificationsSchema = joi.object({
   page: generalFields.page.default(1),

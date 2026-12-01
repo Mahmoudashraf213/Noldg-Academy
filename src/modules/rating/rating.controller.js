@@ -21,7 +21,7 @@ const assertRatingTeacher = async (teacherId, transaction) => {
 export const saveRating = async (req, res) => {
   const { teacherId } = req.validatedParams;
   const studentId = req.authUser.id;
-  const rating = await prisma.$transaction(async (transaction) => {
+  const result = await prisma.$transaction(async (transaction) => {
     await assertRatingTeacher(teacherId, transaction);
     const purchase = await transaction.order.findFirst({
       where: { studentId, teacherId, status: orderStatuses.APPROVED },
@@ -31,25 +31,44 @@ export const saveRating = async (req, res) => {
     const existing = await transaction.teacherRating.findUnique({ where: { studentId_teacherId: { studentId, teacherId } } });
     const stars = req.body.stars;
     const comment = "";
+    let saved;
     if (existing && existing.stars === stars && existing.comment === comment) {
-      return { id: existing.id, studentId: existing.studentId, teacherId: existing.teacherId, stars: existing.stars, createdAt: existing.createdAt, updatedAt: existing.updatedAt };
+      saved = { id: existing.id, studentId: existing.studentId, teacherId: existing.teacherId, stars: existing.stars, createdAt: existing.createdAt, updatedAt: existing.updatedAt };
+    } else {
+      saved = await transaction.teacherRating.upsert({
+        where: { studentId_teacherId: { studentId, teacherId } },
+        create: { studentId, teacherId, stars, comment },
+        update: { stars, comment },
+        select: { id: true, studentId: true, teacherId: true, stars: true, createdAt: true, updatedAt: true },
+      });
+      await fanoutNotification({
+        userIds: [teacherId], managerRoles: notificationManagers,
+        type: existing ? "teacher_rating_updated" : "teacher_rated",
+        title: existing ? "Teacher rating updated" : "New teacher rating",
+        body: `${stars}/5`,
+        entityId: teacherId, eventKey: `teacher_rating:${saved.id}:${saved.updatedAt.toISOString()}`,
+      }, transaction);
     }
-    const saved = await transaction.teacherRating.upsert({
-      where: { studentId_teacherId: { studentId, teacherId } },
-      create: { studentId, teacherId, stars, comment },
-      update: { stars, comment },
-      select: { id: true, studentId: true, teacherId: true, stars: true, createdAt: true, updatedAt: true },
+    const aggregate = await transaction.teacherRating.aggregate({
+      where: { teacherId },
+      _avg: { stars: true },
+      _count: { _all: true },
     });
-    await fanoutNotification({
-      userIds: [teacherId], managerRoles: notificationManagers,
-      type: existing ? "teacher_rating_updated" : "teacher_rated",
-      title: existing ? "Teacher rating updated" : "New teacher rating",
-      body: `${stars}/5`,
-      entityId: teacherId, eventKey: `teacher_rating:${saved.id}:${saved.updatedAt.toISOString()}`,
-    }, transaction);
-    return saved;
+    const ratingCount = aggregate._count._all;
+    const ratingAverage = ratingCount >= 3 ? Number((aggregate._avg.stars ?? 0).toFixed(2)) : null;
+    return { saved, ratingAverage, ratingCount };
   }, { maxWait: 15000, timeout: 60000 });
-  return res.status(200).json({ message: messages.rating.updated, success: true, data: rating });
+  return res.status(200).json({
+    message: messages.rating.updated,
+    success: true,
+    data: result.saved,
+    summary: {
+      ratingAverage: result.ratingAverage,
+      ratingCount: result.ratingCount,
+      averageStars: result.ratingAverage,
+      totalRatings: result.ratingCount,
+    },
+  });
 };
 
 // Public reviews expose the student's name without contact or session details.

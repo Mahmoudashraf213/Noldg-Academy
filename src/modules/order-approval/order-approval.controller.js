@@ -6,7 +6,7 @@ import { orderStatuses, paymentStatuses, roles, teacherApprovalStatuses, userSta
 import { calculateProductPricing } from "../product/product.utils.js";
 import { grantProductAccess } from "../lesson/lesson-access.utils.js";
 import { recordOrderSale } from "../ledger/ledger.utils.js";
-import { visibleOrder } from "../order/order.controller.js";
+import { formatTargetOrder, visibleOrder } from "../order/order.controller.js";
 
 // Finalize a paid order once and grant access in the same database transaction.
 export const reviewOrder = async (req, res) => {
@@ -17,28 +17,30 @@ export const reviewOrder = async (req, res) => {
       include: { payment: true },
     });
     if (!order) {
-      throw new AppError(messages.order.notExist, 404);
+      throw new AppError(messages.order.notExist, 404, "NOT_FOUND");
     }
-    if (order.expiresAt && order.expiresAt <= new Date()) throw new AppError(messages.order.paymentRequired, 409, "ORDER_EXPIRED");
+    if ([orderStatuses.APPROVED, orderStatuses.REJECTED, orderStatuses.CANCELLED].includes(order.status)) {
+      throw new AppError(messages.order.alreadyReviewed, 409, "ORDER_ALREADY_PROCESSED");
+    }
+    if (order.status === orderStatuses.EXPIRED || (order.expiresAt && order.expiresAt <= new Date())) {
+      throw new AppError(messages.order.paymentRequired, 409, "ORDER_EXPIRED");
+    }
     await transaction.$queryRaw`SELECT "id" FROM "products" WHERE "id" = ${order.productId} FOR UPDATE`;
-    if ([orderStatuses.APPROVED, orderStatuses.REJECTED].includes(order.status)) {
-      throw new AppError(messages.order.alreadyReviewed, 409);
-    }
     if (order.status !== orderStatuses.PENDING_REVIEW || order.payment?.status !== paymentStatuses.SUBMITTED) {
-      throw new AppError(messages.order.paymentRequired, 409);
+      throw new AppError(messages.order.paymentRequired, 409, "PAYMENT_REQUIRED");
     }
 
     if (status === orderStatuses.APPROVED) {
       const product = await transaction.product.findFirst({ where: { id: order.productId, isActive: true }, include: { course: { select: { teacher: { select: { roles: true, status: true, teacherProfile: { select: { approvalStatus: true } } } } } } } });
       if (!product || product.course.teacher.roles !== roles.TEACHER || product.course.teacher.status !== userStatuses.ACTIVE || product.course.teacher.teacherProfile?.approvalStatus !== teacherApprovalStatuses.APPROVED || !(await calculateProductPricing(product, new Date(), transaction)).isPurchasable) {
-        throw new AppError(messages.order.notPurchasable, 409);
+        throw new AppError(messages.order.notPurchasable, 409, "PRODUCT_NOT_PURCHASABLE");
       }
       if (order.payment.amount !== order.salePrice) {
-        throw new AppError(messages.ledger.paymentMismatch, 409);
+        throw new AppError(messages.ledger.paymentMismatch, 409, "PAYMENT_MISMATCH");
       }
       const receivedBy = req.body.receivedBy || req.authUser.id;
       if (req.authUser.roles !== roles.SUPER_ADMIN && receivedBy !== req.authUser.id) {
-        throw new AppError(messages.user.unauthorized, 403);
+        throw new AppError(messages.user.unauthorized, 403, "FORBIDDEN");
       }
       const receiver = await transaction.user.findFirst({
         where: {
@@ -49,14 +51,14 @@ export const reviewOrder = async (req, res) => {
         select: { id: true },
       });
       if (!receiver) {
-        throw new AppError(messages.ledger.receiverNotFound, 404);
+        throw new AppError(messages.ledger.receiverNotFound, 404, "NOT_FOUND");
       }
       const student = await transaction.user.findFirst({
         where: { id: order.studentId, roles: roles.STUDENT, status: userStatuses.ACTIVE },
         select: { id: true },
       });
       if (!student) {
-        throw new AppError(messages.order.studentNotActive, 409);
+        throw new AppError(messages.order.studentNotActive, 409, "STUDENT_NOT_ACTIVE");
       }
     }
 
@@ -65,7 +67,7 @@ export const reviewOrder = async (req, res) => {
       data: { status },
     });
     if (!review.count) {
-      throw new AppError(messages.order.alreadyReviewed, 409);
+      throw new AppError(messages.order.alreadyReviewed, 409, "ORDER_ALREADY_PROCESSED");
     }
 
     const paymentUpdate = await transaction.payment.updateMany({
@@ -77,14 +79,22 @@ export const reviewOrder = async (req, res) => {
       },
     });
     if (!paymentUpdate.count) {
-      throw new AppError(messages.order.paymentRequired, 409);
+      throw new AppError(messages.order.paymentRequired, 409, "PAYMENT_REQUIRED");
     }
 
     const reviewedAt = new Date();
     await transaction.orderApproval.create({
-      data: { orderId: order.id, reviewedBy: req.authUser.id, status, reason, reviewedAt },
+      data: { orderId: order.id, reviewedBy: req.authUser.id, status, reason: reason || "", reviewedAt },
     });
-    await transaction.auditLog.create({ data: { actorId: req.authUser.id, action: "order_reviewed", entityId: order.id, details: { status, reason: reason || "" } } });
+    await transaction.auditLog.create({
+      data: {
+        actorId: req.authUser.id,
+        action: "order_reviewed",
+        entityType: "order",
+        entityId: order.id,
+        details: { status, reason: reason || "" },
+      },
+    });
     if (status === orderStatuses.APPROVED) {
       await recordOrderSale(order, {
         receivedBy: req.body.receivedBy || req.authUser.id,
@@ -110,15 +120,36 @@ export const reviewOrder = async (req, res) => {
     }, transaction);
     return transaction.order.findUnique({
       where: { id: order.id },
-      include: { payment: true, approval: true },
+      include: {
+        payment: true,
+        approval: true,
+        student: { select: { id: true, name: true, phone: true } },
+        teacher: { select: { id: true, name: true } },
+      },
     });
   });
+
+  if (req.targetAdminOrderContract) {
+    return res.status(200).json(formatTargetOrder(order));
+  }
 
   return res.status(200).json({
     message: status === orderStatuses.APPROVED ? messages.order.approved : messages.order.rejected,
     success: true,
     data: visibleOrder(order, req.authUser.roles),
   });
+};
+
+export const approveAdminOrder = async (req, res) => {
+  req.body = { ...(req.body || {}), status: orderStatuses.APPROVED };
+  req.targetAdminOrderContract = true;
+  return reviewOrder(req, res);
+};
+
+export const rejectAdminOrder = async (req, res) => {
+  req.body = { ...(req.body || {}), status: orderStatuses.REJECTED };
+  req.targetAdminOrderContract = true;
+  return reviewOrder(req, res);
 };
 
 // List notifications addressed to the authenticated account manager only.

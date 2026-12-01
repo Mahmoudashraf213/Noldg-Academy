@@ -29,7 +29,7 @@ export const playbackSessionParamsSchema = joi.object({
 export const playbackHeartbeatSchema = joi.object({
   sequence: joi.number().integer().min(1).max(2147483647).required(),
   positionSeconds: joi.number().min(0).required(),
-  playbackRate: joi.number().min(0.25).max(2).required(),
+  playbackRate: joi.number().required(),
   isPlaying: joi.boolean().required(),
 });
 

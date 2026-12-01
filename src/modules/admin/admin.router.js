@@ -33,6 +33,25 @@ import {
   rejectDeviceChangeSchema,
   revokeStudentDeviceParamsSchema,
 } from "../device/device.validation.js";
+import {
+  createManualAdminOrder,
+  getAdminOrderById,
+  getAdminOrders,
+} from "../order/order.controller.js";
+import {
+  createManualOrderSchema,
+  getOrdersSchema,
+  optionalOrderIdempotencyHeadersSchema,
+  orderIdParamsSchema,
+} from "../order/order.validation.js";
+import {
+  approveAdminOrder,
+  rejectAdminOrder,
+} from "../order-approval/order-approval.controller.js";
+import {
+  approveOrderBodySchema,
+  rejectOrderBodySchema,
+} from "../order-approval/order-approval.validation.js";
 
 const adminRouter = Router();
 const isAccountManager = isAuthorized([roles.ADMIN, roles.SUPER_ADMIN]);
@@ -79,6 +98,41 @@ adminRouter.post(
   isAccountManager,
   isValid(revokeStudentDeviceParamsSchema, "params"),
   asyncHandler(revokeStudentDevice)
+);
+
+// Account-manager order review queue and 1-step manual cash orders.
+adminRouter.get(
+  "/orders",
+  isAccountManager,
+  isValid(getOrdersSchema, "query"),
+  asyncHandler(getAdminOrders)
+);
+adminRouter.post(
+  "/orders/manual",
+  isAccountManager,
+  isValid(createManualOrderSchema),
+  isValid(optionalOrderIdempotencyHeadersSchema, "headers"),
+  asyncHandler(createManualAdminOrder)
+);
+adminRouter.get(
+  "/orders/:orderId",
+  isAccountManager,
+  isValid(orderIdParamsSchema, "params"),
+  asyncHandler(getAdminOrderById)
+);
+adminRouter.post(
+  "/orders/:orderId/approve",
+  isAccountManager,
+  isValid(orderIdParamsSchema, "params"),
+  isValid(approveOrderBodySchema),
+  asyncHandler(approveAdminOrder)
+);
+adminRouter.post(
+  "/orders/:orderId/reject",
+  isAccountManager,
+  isValid(orderIdParamsSchema, "params"),
+  isValid(rejectOrderBodySchema),
+  asyncHandler(rejectAdminOrder)
 );
 
 // Super-admin account and audit routes.

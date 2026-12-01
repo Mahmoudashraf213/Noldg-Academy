@@ -9,9 +9,10 @@ const publicSettingsSelect = {
   supportPhone: true,
   socialLinks: true,
   paymentInstructions: true,
+  orderExpiryHours: true,
 };
 
-const adminSettingsSelect = { ...publicSettingsSelect, orderExpiryHours: true, maxOpenOrdersPerStudent: true, maxDevicesPerStudent: true };
+const adminSettingsSelect = { ...publicSettingsSelect, maxOpenOrdersPerStudent: true, maxDevicesPerStudent: true };
 
 export const getAdminSettings = async (req, res) => {
   const settings = await prisma.platformSettings.upsert({ where: { settingsKey: "platform" }, update: {}, create: { id: "platform", settingsKey: "platform" }, select: adminSettingsSelect });
@@ -26,7 +27,14 @@ export const getSettings = async (req, res) => {
     create: { id: "platform", settingsKey: "platform" },
     select: publicSettingsSelect,
   });
-  return res.status(200).json({ message: messages.settings.fetchedSuccessfully, success: true, data: settings });
+  return res.status(200).json({
+    message: messages.settings.fetchedSuccessfully,
+    success: true,
+    data: {
+      ...settings,
+      supportWhatsappNumber: settings.supportPhone || null,
+    },
+  });
 };
 
 export const updateSettings = async (req, res) => {
