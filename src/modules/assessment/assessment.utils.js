@@ -236,6 +236,8 @@ export const formatTeacherAssessment = (assessment) => {
     typeof assessment._count?.attempts === "number"
       ? assessment._count.attempts
       : (assessment.attemptCount ?? 0);
+  const isQuiz = assessment.type === assessmentTypes.QUIZ;
+  const isHomework = assessment.type === assessmentTypes.HOMEWORK;
   return {
     id: assessment.id,
     type: assessment.type,
@@ -250,15 +252,17 @@ export const formatTeacherAssessment = (assessment) => {
     ...(assessment.maxTabLeaves != null ? { maxTabLeaves: assessment.maxTabLeaves } : {}),
     targetMode,
     studentIds,
-    ...(assessment.opensAt
+    ...(!isQuiz && assessment.opensAt
       ? { windowStart: assessment.opensAt instanceof Date ? assessment.opensAt.toISOString() : assessment.opensAt }
       : {}),
-    ...(assessment.closesAt
+    ...(!isQuiz && assessment.closesAt
       ? { windowEnd: assessment.closesAt instanceof Date ? assessment.closesAt.toISOString() : assessment.closesAt }
       : {}),
-    ...(assessment.durationMinutes != null ? { durationMinutes: assessment.durationMinutes } : {}),
-    maxAttempts: assessment.maxAttempts,
-    ...(assessment.type === assessmentTypes.QUIZ && assessment.requiredWatchPercentage != null
+    ...(!isQuiz && !isHomework && assessment.durationMinutes != null
+      ? { durationMinutes: assessment.durationMinutes }
+      : {}),
+    maxAttempts: isQuiz || isHomework ? 1 : assessment.maxAttempts,
+    ...(isQuiz && assessment.requiredWatchPercentage != null
       ? { requiredWatchPercentage: assessment.requiredWatchPercentage }
       : {}),
     attemptCount,
