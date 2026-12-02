@@ -1,6 +1,7 @@
 import { prisma } from "../../../db/index.js";
 import { messages } from "../../utils/constant/messages.js";
 import { productTypes, roles, userStatuses } from "../../utils/constant/enum.js";
+import { schedulePushDispatch } from "./push.provider.js";
 
 // Persist one inbox row per recipient in the caller's business transaction.
 export const fanoutNotification = async ({ userIds = [], managerRoles = [], type, title, body, entityId, eventKey, data = {} }, transaction = prisma) => {
@@ -15,6 +16,7 @@ export const fanoutNotification = async ({ userIds = [], managerRoles = [], type
       data: users.map(({ id }) => ({ userId: id, type, title, body, entityId, eventKey, data })),
       skipDuplicates: true,
     });
+    schedulePushDispatch({ userIds: users.map(({ id }) => id), type, title, body, entityId, data });
     if (users.length < 500) break;
     cursor = users.at(-1).id;
   }
@@ -61,7 +63,10 @@ export const processNotificationFanout = async () => {
         select: { id: true }, orderBy: { id: "asc" }, take: 500,
       });
       const { type, title, body, entityId, eventKey, data = {} } = task.payload;
-      if (users.length) await transaction.notification.createMany({ data: users.map(({ id }) => ({ userId: id, type, title, body, entityId, eventKey, data })), skipDuplicates: true });
+      if (users.length) {
+        await transaction.notification.createMany({ data: users.map(({ id }) => ({ userId: id, type, title, body, entityId, eventKey, data })), skipDuplicates: true });
+        schedulePushDispatch({ userIds: users.map(({ id }) => id), type, title, body, entityId, data });
+      }
       await transaction.notificationFanout.update({ where: { id: taskId }, data: { cursor: users.at(-1)?.id ?? task.cursor, status: users.length < 500 ? "completed" : "pending", attempts: 0 } });
     });
   } catch (error) {

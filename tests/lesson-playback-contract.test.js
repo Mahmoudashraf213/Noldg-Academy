@@ -27,7 +27,8 @@ test("lesson playback issues a scoped short-lived source and masked watermark", 
     assert.equal(result.sessionId, "session");
     assert.equal(result.source.method, "file");
     assert.ok(result.source.expiresAt <= lesson.availableUntil);
-    assert.ok(result.source.expiresAt.getTime() - now >= 14 * 60 * 1000);
+    assert.ok(result.source.expiresAt.getTime() - now >= 4 * 60 * 1000);
+    assert.ok(result.source.expiresAt.getTime() - now <= 5 * 60 * 1000 + 5000);
     assert.ok(result.watermark.text.includes("****5678"));
     assert.ok(!JSON.stringify(result).includes("private-video"));
   } finally {

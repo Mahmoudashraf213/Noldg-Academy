@@ -3,6 +3,7 @@ import { messages } from "../../utils/constant/messages.js";
 import { Lesson } from "../../../db/index.js";
 import cloudinary from "../../utils/cloud.js";
 import { assertLessonPlaybackAccess, getActivePlaybackSession } from "../learning/learning.utils.js";
+import { applyNoStoreHeaders, createProtectedVideoSource } from "../learning/video-delivery.utils.js";
 import { hasLessonAccess } from "./lesson-access.utils.js";
 import { attachmentId } from "./lesson.utils.js";
 
@@ -24,6 +25,7 @@ export const downloadLessonAttachment = async (req, res, next) => {
   const attachment = lesson.attachments.find((item) => attachmentId(item) === req.validatedParams.attachmentId);
   if (!attachment) return next(new AppError(messages.lesson.notFound, 404));
   const expiresAt = new Date(Math.min(Date.now() + mediaLinkLifetimeSeconds * 1000, lesson.availableUntil.getTime()));
+  applyNoStoreHeaders(res);
   return res.status(200).json({ url: createLessonMediaUrl(attachment, "raw", true, expiresAt), expiresAt });
 };
 
@@ -42,7 +44,11 @@ export const getLessonAccess = async (req, res, next) => {
   if (session.lessonId !== lesson.id || session.videoPublicId !== lesson.video.publicId || session.durationSeconds !== Number(lesson.video.duration)) {
     return next(new AppError(messages.learning.videoChanged, 409));
   }
-  const mediaExpiresAt = new Date(Math.min(Date.now() + mediaLinkLifetimeSeconds * 1000, lesson.availableUntil.getTime()));
+  const videoSource = lesson.video ? createProtectedVideoSource(lesson.video, lesson.availableUntil) : null;
+  const mediaExpiresAt = videoSource
+    ? videoSource.expiresAt
+    : new Date(Math.min(Date.now() + mediaLinkLifetimeSeconds * 1000, lesson.availableUntil.getTime()));
+  applyNoStoreHeaders(res);
 
   return res.status(200).json({
     message: messages.lesson.accessGranted,
@@ -58,9 +64,10 @@ export const getLessonAccess = async (req, res, next) => {
       isFree: lesson.isFree,
       availableFrom: lesson.availableFrom,
       availableUntil: lesson.availableUntil,
-      video: lesson.video
+      video: videoSource
         ? {
-            url: createLessonMediaUrl(lesson.video, "video", false, mediaExpiresAt),
+            method: videoSource.method,
+            url: videoSource.url,
             duration: lesson.video.duration,
           }
         : null,

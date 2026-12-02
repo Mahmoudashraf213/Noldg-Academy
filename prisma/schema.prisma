@@ -25,6 +25,7 @@ model User {
   updatedAt               DateTime  @updatedAt @db.Timestamptz(3)
 
   devices                 Device[]
+  devicePushTokens        DevicePushToken[]
   deviceChangeRequests    DeviceChangeRequest[] @relation("DeviceChangeUser")
   reviewedDeviceChanges   DeviceChangeRequest[] @relation("DeviceChangeReviewer")
   track                   StudyTrack? @relation(fields: [trackId], references: [id], onDelete: SetNull)
@@ -770,4 +771,19 @@ model AssessmentAnswer {
 
   @@unique([attemptId, assessmentQuestionId])
   @@map("assessment_answers")
+}
+
+model DevicePushToken {
+  id        String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  userId    String   @db.VarChar(24)
+  token     String   @unique @db.VarChar(512)
+  platform  String   @db.VarChar(16)
+  deviceId  String?  @db.VarChar(255)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_push_tokens")
 }

@@ -6,6 +6,7 @@ import { prisma } from "./prisma.js";
 
 export const User = prisma.user;
 export const Device = prisma.device;
+export const DevicePushToken = prisma.devicePushToken;
 export const DeviceChangeRequest = prisma.deviceChangeRequest;
 export const StudyTrack = prisma.studyTrack;
 export const Subject = prisma.subject;

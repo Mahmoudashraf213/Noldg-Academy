@@ -1,8 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { Lesson, LessonProgress, PlaybackSession, prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
-import cloudinary from "../../utils/cloud.js";
 import { attachmentId } from "../lesson/lesson.utils.js";
+import {
+  applyNoStoreHeaders,
+  createProtectedVideoSource,
+  formatForensicWatermark,
+} from "./video-delivery.utils.js";
 import { messages } from "../../utils/constant/messages.js";
 import { lessonStatuses, productTypes, roles, teacherApprovalStatuses } from "../../utils/constant/enum.js";
 import {
@@ -171,10 +175,16 @@ export const startPlaybackSession = async (req, res) => {
     return { session, progress: formatLessonProgress(progress, lesson), ...(req.lessonPlaybackContract && { video: lesson.video, availableUntil: lesson.availableUntil }) };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   if (req.lessonPlaybackContract) {
-    const expiresAt = new Date(Math.min(result.availableUntil.getTime(), Date.now() + 15 * 60 * 1000));
-    const url = cloudinary.utils.private_download_url(result.video.publicId, result.video.format, { resource_type: "video", type: "authenticated", expires_at: Math.floor(expiresAt.getTime() / 1000), attachment: false });
-    const phone = req.authUser.phone || "";
-    return res.status(200).json({ sessionId: result.session.id, source: { method: "file", url, expiresAt }, startPositionSeconds: result.session.lastPosition, heartbeatIntervalSeconds, watermark: { text: `${req.authUser.name} • ${phone ? `****${phone.slice(-4)}` : ""}` }, serverNow: new Date() });
+    applyNoStoreHeaders(res);
+    const source = createProtectedVideoSource(result.video, result.availableUntil);
+    return res.status(200).json({
+      sessionId: result.session.id,
+      source,
+      startPositionSeconds: result.session.lastPosition,
+      heartbeatIntervalSeconds,
+      watermark: { text: formatForensicWatermark(req.authUser, result.session.id) },
+      serverNow: new Date(),
+    });
   }
   return res.status(201).json({
     message: messages.learning.sessionStarted,

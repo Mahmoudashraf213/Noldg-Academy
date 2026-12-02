@@ -82,6 +82,34 @@ export const markAllNotificationsRead = async (req, res) => {
   });
 };
 
+export const registerPushToken = async (req, res) => {
+  const { token, platform, deviceId } = req.body;
+  const resolvedDeviceId = (deviceId && String(deviceId).trim()) || req.authUser.activeDeviceId || null;
+  const saved = await prisma.devicePushToken.upsert({
+    where: { token },
+    update: { userId: req.authUser.id, platform, deviceId: resolvedDeviceId },
+    create: { userId: req.authUser.id, token, platform, deviceId: resolvedDeviceId },
+    select: { id: true, platform: true, updatedAt: true },
+  });
+  return res.status(200).json({
+    id: saved.id,
+    platform: saved.platform,
+    registered: true,
+    updatedAt: saved.updatedAt.toISOString(),
+  });
+};
+
+export const unregisterPushToken = async (req, res) => {
+  const { token } = req.body;
+  const deleted = await prisma.devicePushToken.deleteMany({
+    where: { token, userId: req.authUser.id },
+  });
+  return res.status(200).json({
+    unregistered: true,
+    removed: deleted.count,
+  });
+};
+
 const fetchNotificationsAfterCursor = async (userId, cursor) => {
   const where = cursor
     ? {

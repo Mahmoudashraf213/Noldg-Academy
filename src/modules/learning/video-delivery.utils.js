@@ -1,0 +1,57 @@
+import cloudinary from "../../utils/cloud.js";
+
+const DEFAULT_VIDEO_URL_TTL_SECONDS = 5 * 60;
+const MIN_VIDEO_URL_TTL_SECONDS = 60;
+const MAX_VIDEO_URL_TTL_SECONDS = 15 * 60;
+
+export const getVideoUrlTtlSeconds = () => {
+  const raw = Number(process.env.VIDEO_URL_TTL_SECONDS);
+  if (!Number.isFinite(raw)) return DEFAULT_VIDEO_URL_TTL_SECONDS;
+  return Math.max(MIN_VIDEO_URL_TTL_SECONDS, Math.min(MAX_VIDEO_URL_TTL_SECONDS, Math.floor(raw)));
+};
+
+export const getVideoDeliveryMode = () =>
+  process.env.VIDEO_DELIVERY_MODE === "hls" ? "hls" : "file";
+
+export const applyNoStoreHeaders = (res) => {
+  if (typeof res?.setHeader !== "function") return;
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+};
+
+// Build a short-lived signed Cloudinary video URL (HLS .m3u8 when enabled, otherwise authenticated stream).
+export const createProtectedVideoSource = (video, availableUntil) => {
+  const ttlSeconds = getVideoUrlTtlSeconds();
+  const cappedMs = Math.min(availableUntil.getTime(), Date.now() + ttlSeconds * 1000);
+  const expiresAt = new Date(cappedMs);
+  const expiresAtUnix = Math.floor(cappedMs / 1000);
+  const mode = getVideoDeliveryMode();
+
+  if (mode === "hls") {
+    const url = cloudinary.url(video.publicId, {
+      resource_type: "video",
+      type: "authenticated",
+      format: "m3u8",
+      streaming_profile: process.env.CLOUDINARY_STREAMING_PROFILE || "auto",
+      sign_url: true,
+      secure: true,
+    });
+    return { method: "hls", url, expiresAt };
+  }
+
+  const url = cloudinary.utils.private_download_url(video.publicId, video.format, {
+    resource_type: "video",
+    type: "authenticated",
+    expires_at: expiresAtUnix,
+    attachment: false,
+  });
+  return { method: "file", url, expiresAt };
+};
+
+export const formatForensicWatermark = (authUser, sessionId) => {
+  const phone = authUser.phone || "";
+  const identity = phone ? `****${phone.slice(-4)}` : String(authUser.id || "").slice(-6);
+  const sessionTag = sessionId ? ` · #${String(sessionId).slice(-4)}` : "";
+  return `${authUser.name} · ${identity}${sessionTag}`;
+};
