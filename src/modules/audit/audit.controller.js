@@ -24,7 +24,7 @@ const normalizeActor = (item, byId) => {
   if (found) return found;
   return {
     id: item.actorId || "system",
-    name: item.actorId || "System",
+    name: item.actorId ? "System / Archived user" : "System",
     role: "super_admin",
   };
 };
@@ -39,6 +39,13 @@ const normalizeDetails = (raw) => {
     return {
       before: raw.before ?? null,
       after: raw.after ?? null,
+    };
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "from") && Object.prototype.hasOwnProperty.call(raw, "to")) {
+    const { from, to, ...rest } = raw;
+    return {
+      before: { status: from },
+      after: { status: to, ...rest },
     };
   }
   return {

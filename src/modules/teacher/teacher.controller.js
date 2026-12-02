@@ -476,8 +476,8 @@ export const getTeacherApplications = async (req, res) => {
         user: { select: { id: true, name: true, phone: true, roles: true } },
         offerings: {
           include: {
-            track: { select: { id: true, system: true, stage: true, grade: true, name: true } },
-            subject: { select: { id: true, name: true } },
+            track: { select: { id: true, system: true, stage: true, grade: true, name: true, isActive: true } },
+            subject: { select: { id: true, name: true, isActive: true } },
           },
         },
       },
