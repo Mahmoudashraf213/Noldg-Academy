@@ -395,15 +395,20 @@ export const getTeacherEarnings = async (req, res, next) => {
     prisma.ledgerEntry.count({ where }),
   ]);
 
-  const commissionPercentApplied = round2(
+  const grossSales = round2(Number(agg._sum.amount ?? 0));
+  const platformFee = round2(Number(agg._sum.platformAmount ?? 0));
+  const netAmount = round2(Number(agg._sum.teacherAmount ?? 0));
+  const defaultCommission = round2(
     Number(profile?.commissionPercentage ?? settings?.commissionPercentage ?? 20)
   );
+  const commissionPercentApplied =
+    grossSales > 0 ? round2((platformFee / grossSales) * 100) : defaultCommission;
 
   return res.status(200).json({
     summary: {
-      grossSales: round2(Number(agg._sum.amount ?? 0)),
-      platformFee: round2(Number(agg._sum.platformAmount ?? 0)),
-      netAmount: round2(Number(agg._sum.teacherAmount ?? 0)),
+      grossSales,
+      platformFee,
+      netAmount,
       commissionPercentApplied,
     },
     courses: teacherCourses.map((course) => ({ id: course.id, title: formatCourseTitle(course) })),
