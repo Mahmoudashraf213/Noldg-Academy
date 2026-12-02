@@ -30,6 +30,7 @@ test("direct uploads bind tickets to the teacher, course, type and provider meta
       calls++;
       assert.equal(publicId, resource.public_id);
       assert.equal(options.type, "authenticated");
+      assert.equal(options.media_metadata, true);
       return resource;
     };
     for (const changes of [{ teacherId: "another" }, { courseId: "another" }, { kind: "attachment" }]) {

@@ -46,7 +46,12 @@ export const resolveLessonUpload = async (token, { teacherId, courseId, kind }) 
   const resourceType = kind === "video" ? "video" : "raw";
   let resource;
   try {
-    resource = await cloudinary.api.resource(payload.publicId, { resource_type: resourceType, type: "authenticated", timeout: 10000 });
+    resource = await cloudinary.api.resource(payload.publicId, {
+      resource_type: resourceType,
+      type: "authenticated",
+      ...(kind === "video" && { media_metadata: true }),
+      timeout: 10000,
+    });
   } catch (error) {
     if (error.http_code === 404) throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
     throw error;
@@ -56,8 +61,9 @@ export const resolveLessonUpload = async (token, { teacherId, courseId, kind }) 
     || (kind === "video" && !["mp4", "webm", "mov"].includes(resource.format))) {
     throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
   }
+  const duration = Number(resource.duration ?? resource.video_metadata?.duration);
   return kind === "video"
-    ? { publicId: resource.public_id, format: resource.format, ...(Number.isFinite(resource.duration) && { duration: resource.duration }) }
+    ? { publicId: resource.public_id, format: resource.format, ...(Number.isFinite(duration) && duration > 0 && { duration }) }
     : { publicId: resource.public_id, name: payload.name, format: path.extname(payload.name).slice(1).toLowerCase(), sizeBytes: resource.bytes };
 };
 
