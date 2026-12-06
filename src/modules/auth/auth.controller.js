@@ -7,7 +7,13 @@ import { generateToken, verifyToken } from "../../utils/token.js";
 import { normalizePhone } from "../../utils/phone.js";
 import { StudyTrack, User, prisma } from "../../../db/index.js";
 import { academicStages, academicSystems, deviceStatuses, roles, userStatuses } from "../../utils/constant/enum.js";
-import { getClientDeviceInfo, getMaxDevicesForStudent, parseCookies } from "../user/device.utils.js";
+import {
+  getClientDeviceInfo,
+  getMaxDevicesForStudent,
+  getWebAutoSwitchPolicy,
+  parseCookies,
+  WEB_DEVICE_AUTO_SWITCH_ACTION,
+} from "../user/device.utils.js";
 
 const dummyPasswordHash = "$2b$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.";
 const refreshLifetimeMs = 30 * 24 * 60 * 60 * 1000;
@@ -162,6 +168,61 @@ export const register = async (req, res, next) => {
   });
 };
 
+const tryAutoSwitchWebStudentDevice = async ({
+  transaction,
+  userId,
+  deviceInfo,
+  registeredDevices,
+  maxDevices,
+  now,
+}) => {
+  if (deviceInfo.clientType !== "web") return false;
+  if (typeof transaction.auditLog?.count !== "function" || typeof transaction.auditLog?.create !== "function") {
+    return false;
+  }
+  const { maxAutoSwitches, windowDays } = getWebAutoSwitchPolicy();
+  if (maxAutoSwitches <= 0) return false;
+
+  const windowStart = new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000);
+  const recentSwitches = await transaction.auditLog.count({
+    where: {
+      actorId: userId,
+      action: WEB_DEVICE_AUTO_SWITCH_ACTION,
+      createdAt: { gte: windowStart },
+    },
+  });
+  if (recentSwitches >= maxAutoSwitches) return false;
+
+  const revokeCount = Math.max(1, registeredDevices.length - maxDevices + 1);
+  const replacedDeviceIds = registeredDevices.slice(0, revokeCount).map((item) => item.deviceId);
+  await transaction.device.updateMany({
+    where: { userId, deviceId: { in: replacedDeviceIds }, revokedAt: null },
+    data: { status: deviceStatuses.INACTIVE, revokedAt: now },
+  });
+  if (typeof transaction.playbackSession?.updateMany === "function") {
+    await transaction.playbackSession.updateMany({
+      where: { studentId: userId, status: "active" },
+      data: { status: "closed", closedAt: now },
+    });
+  }
+  await transaction.auditLog.create({
+    data: {
+      actorId: userId,
+      action: WEB_DEVICE_AUTO_SWITCH_ACTION,
+      entityType: "device",
+      entityId: deviceInfo.deviceId,
+      details: {
+        replacedDeviceIds,
+        newDeviceLabel: deviceInfo.label,
+        switchesUsedInWindow: recentSwitches + 1,
+        maxAutoSwitches,
+        windowDays,
+      },
+    },
+  });
+  return true;
+};
+
 // Log in with a phone number and password, enforcing student device limits.
 export const login = async (req, res, next) => {
   const { phone, password } = req.body;
@@ -195,19 +256,31 @@ export const login = async (req, res, next) => {
       throw new AppError(messages.user.accountSuspended, 403, "ACCOUNT_SUSPENDED");
     }
 
+    const now = new Date();
+
     if (currentUser.roles === roles.STUDENT && typeof transaction.device?.findMany === "function") {
       const registeredDevices = await transaction.device.findMany({
         where: { userId: user.id, revokedAt: null },
-        select: { deviceId: true },
+        select: { id: true, deviceId: true, lastSeenAt: true, createdAt: true },
+        orderBy: [{ lastSeenAt: "asc" }, { createdAt: "asc" }],
       });
       const maxDevices = await getMaxDevicesForStudent(transaction);
       const isKnownDevice = registeredDevices.some((item) => item.deviceId === deviceId);
       if (!isKnownDevice && registeredDevices.length >= maxDevices) {
-        return { deviceBlocked: true };
+        const autoSwitched = await tryAutoSwitchWebStudentDevice({
+          transaction,
+          userId: user.id,
+          deviceInfo,
+          registeredDevices,
+          maxDevices,
+          now,
+        });
+        if (!autoSwitched) {
+          return { deviceBlocked: true };
+        }
       }
     }
 
-    const now = new Date();
     const nextVersion = currentUser.sessionVersion + 1;
     const sessionToken = createToken({ ...currentUser, sessionVersion: nextVersion }, deviceId);
     const tokenPayload = verifyToken(sessionToken);

@@ -66,23 +66,36 @@ export const getClientDeviceInfo = (req, res) => {
   const isNative = req.get?.("x-client") === "native";
   const nativeDeviceId = isNative ? req.get?.("x-device-id")?.trim() : undefined;
   if (nativeDeviceId && nativeDeviceId.length <= 255) {
-    return { deviceId: hashDeviceToken(`native:${nativeDeviceId}`), ipAddress, userAgent, label };
+    return { deviceId: hashDeviceToken(`native:${nativeDeviceId}`), ipAddress, userAgent, label, clientType: "native" };
   }
 
   const cookies = parseCookies(req);
   const existingCookie = cookies[DEVICE_COOKIE_NAME];
   if (existingCookie && /^[A-Za-z0-9_-]{16,128}$/.test(existingCookie)) {
-    return { deviceId: hashDeviceToken(`web:${existingCookie}`), ipAddress, userAgent, label };
+    return { deviceId: hashDeviceToken(`web:${existingCookie}`), ipAddress, userAgent, label, clientType: "web" };
   }
 
   if (req.headers && res?.cookie) {
     const freshToken = randomBytes(32).toString("base64url");
     res.cookie(DEVICE_COOKIE_NAME, freshToken, deviceCookieOptions());
-    return { deviceId: hashDeviceToken(`web:${freshToken}`), ipAddress, userAgent, label };
+    return { deviceId: hashDeviceToken(`web:${freshToken}`), ipAddress, userAgent, label, clientType: "web" };
   }
 
   const deviceId = createHash("sha256").update(`${ipAddress}|${userAgent}`).digest("hex");
-  return { deviceId, ipAddress, userAgent, label };
+  return { deviceId, ipAddress, userAgent, label, clientType: isNative ? "native" : "web" };
+};
+
+export const WEB_DEVICE_AUTO_SWITCH_ACTION = "student_device_auto_switched";
+
+// Allow a bounded number of automatic web browser switches per rolling window
+// (e.g. after clearing browser cookies) while single-session eviction protects against sharing.
+export const getWebAutoSwitchPolicy = () => {
+  const parsedMax = Number.parseInt(process.env.MAX_WEB_DEVICE_SWITCHES_PER_WINDOW, 10);
+  const parsedWindow = Number.parseInt(process.env.WEB_DEVICE_SWITCH_WINDOW_DAYS, 10);
+  return {
+    maxAutoSwitches: Number.isInteger(parsedMax) && parsedMax >= 0 ? parsedMax : 3,
+    windowDays: Number.isInteger(parsedWindow) && parsedWindow > 0 ? parsedWindow : 30,
+  };
 };
 
 // Use one registered device per account unless the environment sets another limit.

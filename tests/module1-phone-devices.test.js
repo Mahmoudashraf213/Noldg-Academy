@@ -42,6 +42,8 @@ test("student single-device lock blocks a second device and issues a scoped devi
     activeSessionExpiresAt: null,
   };
   const devices = [];
+  const auditLogs = [];
+  const closedPlaybackCalls = [];
   const createRes = () => {
     const cookies = {};
     return {
@@ -69,10 +71,41 @@ test("student single-device lock blocks a second device and issues a scoped devi
       },
       device: {
         findMany: async () => devices.filter((item) => !item.revokedAt),
-        updateMany: async () => ({ count: 0 }),
+        updateMany: async ({ where, data }) => {
+          let count = 0;
+          for (const d of devices) {
+            const matchesId = !where?.deviceId?.in || where.deviceId.in.includes(d.deviceId);
+            const matchesRevoked = where?.revokedAt === null ? !d.revokedAt : true;
+            if (matchesId && matchesRevoked) {
+              Object.assign(d, data);
+              count += 1;
+            }
+          }
+          return { count };
+        },
         upsert: async ({ where, update, create }) => {
           const existing = devices.find((d) => d.userId === where.userId_deviceId.userId && d.deviceId === where.userId_deviceId.deviceId);
           if (existing) Object.assign(existing, update); else devices.push({ id: `dev-${devices.length + 1}`, createdAt: new Date(), ...create });
+        },
+      },
+      playbackSession: {
+        updateMany: async (args) => {
+          closedPlaybackCalls.push(args);
+          return { count: 1 };
+        },
+      },
+      auditLog: {
+        count: async ({ where }) =>
+          auditLogs.filter(
+            (entry) =>
+              entry.actorId === where.actorId &&
+              entry.action === where.action &&
+              entry.createdAt >= where.createdAt.gte
+          ).length,
+        create: async ({ data }) => {
+          const created = { id: `audit-${auditLogs.length + 1}`, createdAt: new Date(), ...data };
+          auditLogs.push(created);
+          return created;
         },
       },
       refreshToken: { updateMany: async () => ({ count: 0 }), create: async () => ({}) },
@@ -89,9 +122,9 @@ test("student single-device lock blocks a second device and issues a scoped devi
     assert.equal(res1.statusCode, 200);
     assert.ok(res1.cookies.noldgDevice?.value);
     assert.ok(res1.cookies.refreshToken?.value);
-    assert.equal(devices.length, 1);
+    assert.equal(devices.filter((d) => !d.revokedAt).length, 1);
 
-    // Same browser with same noldgDevice cookie on a DIFFERENT IP still succeeds!
+    // Same browser with same noldgDevice cookie on a DIFFERENT IP still succeeds without consuming a switch!
     const res1NewIp = createRes();
     await login({
       headers: { cookie: `noldgDevice=${res1.cookies.noldgDevice.value}` },
@@ -100,8 +133,43 @@ test("student single-device lock blocks a second device and issues a scoped devi
       get: (name) => name === "user-agent" ? "Mozilla/5.0 Chrome Windows" : undefined,
     }, res1NewIp, next);
     assert.equal(res1NewIp.statusCode, 200);
+    assert.equal(auditLogs.length, 0);
 
-    // Second browser (no noldgDevice cookie) is blocked with 403 DEVICE_NOT_REGISTERED + deviceChangeToken cookie.
+    // Native client on a second device is still blocked immediately (hardware device lock).
+    const resNativeBlocked = createRes();
+    await assert.rejects(
+      login({
+        headers: {},
+        body: { phone: "01159597297", password: "Before123!" },
+        ip: "203.0.113.60",
+        get: (name) => {
+          if (name === "x-client") return "native";
+          if (name === "x-device-id") return "android-hardware-second-phone";
+          return name === "user-agent" ? "Noldg Android" : undefined;
+        },
+      }, resNativeBlocked, next),
+      (error) => error.statusCode === 403 && error.code === "DEVICE_NOT_REGISTERED"
+    );
+
+    // Web browser cookie clear / new browser auto-switches up to 3 times per 30 days,
+    // evicting the old session & closing active playback each time.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const prevVersion = user.sessionVersion;
+      const resAuto = createRes();
+      await login({
+        headers: {},
+        body: { phone: "01159597297", password: "Before123!" },
+        ip: `203.0.113.${70 + attempt}`,
+        get: (name) => name === "user-agent" ? `Mozilla/5.0 Chrome Windows Switch${attempt}` : undefined,
+      }, resAuto, next);
+      assert.equal(resAuto.statusCode, 200);
+      assert.equal(user.sessionVersion, prevVersion + 1);
+      assert.equal(devices.filter((d) => !d.revokedAt).length, 1);
+      assert.equal(auditLogs.length, attempt);
+    }
+    assert.equal(closedPlaybackCalls.length, 3);
+
+    // 4th new web browser within 30 days exceeds the auto-switch allowance -> blocked with 403 + deviceChangeToken cookie.
     const res2 = createRes();
     await assert.rejects(
       login({
