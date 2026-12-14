@@ -1,7 +1,7 @@
 import { prisma } from "../../../db/index.js";
 import { messages } from "../../utils/constant/messages.js";
 import { productTypes, roles, userStatuses } from "../../utils/constant/enum.js";
-import { schedulePushDispatch } from "./push.provider.js";
+import { markCourseFanoutQueued, schedulePushDispatch } from "./push.provider.js";
 
 // Persist one inbox row per recipient in the caller's business transaction.
 export const fanoutNotification = async ({ userIds = [], managerRoles = [], type, title, body, entityId, eventKey, data = {} }, transaction = prisma) => {
@@ -43,6 +43,7 @@ export const notifyCourseStudents = async ({ courseId, lessonId, packagesOnly = 
     where: { eventKey: event.eventKey }, update: {},
     create: { eventKey: event.eventKey, nextAttemptAt: new Date(0), payload: JSON.parse(JSON.stringify({ courseId, lessonId, packagesOnly, isFree, ...event })) },
   });
+  markCourseFanoutQueued();
 };
 
 export const processNotificationFanout = async () => {

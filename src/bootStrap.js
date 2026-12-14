@@ -3,6 +3,8 @@ import { cleanupRequestUploads } from "./middleware/upload-cleanup.js";
 import { rateLimit } from "./middleware/rate-limit.js";
 import { globalErrorHandling } from "./utils/appError.js";
 import { myLearningRouter, playbackRouter } from "./modules/learning/learning.router.js";
+import { flushPendingPushDispatches, runWithPushContext } from "./modules/notification/push.provider.js";
+import { processNotificationFanout } from "./modules/notification/notification.utils.js";
 import adminRouter from "./modules/admin/admin.router.js";
 import {
   academicRouter,
@@ -40,6 +42,27 @@ export const bootStrap = (app, express) => {
   // parse req
   app.use(express.json({ limit: "100kb", inflate: false }));
   app.use(cleanupRequestUploads);
+  // On Vercel serverless, flush queued FCM pushes & course fanout rows before the response freezes the runtime.
+  app.use((req, res, next) => {
+    if (!process.env.VERCEL) return next();
+    return runWithPushContext(() => {
+      const originalJson = res.json.bind(res);
+      let flushed = false;
+      res.json = (body) => {
+        if (flushed || res.statusCode < 200 || res.statusCode >= 400) {
+          return originalJson(body);
+        }
+        flushed = true;
+        void flushPendingPushDispatches({ runCourseFanout: processNotificationFanout })
+          .catch(() => {})
+          .finally(() => {
+            if (!res.headersSent) originalJson(body);
+          });
+        return res;
+      };
+      return next();
+    });
+  });
   // cors edit
   const corsOptions = {
     origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean) : false,

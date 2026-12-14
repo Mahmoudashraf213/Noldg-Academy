@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { prisma } from "../../../db/index.js";
@@ -5,6 +6,8 @@ import { prisma } from "../../../db/index.js";
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+const FCM_REQUEST_TIMEOUT_MS = 4000;
+const pushContextStorage = new AsyncLocalStorage();
 
 let cachedAccount;
 let cachedAccessToken = null;
@@ -171,7 +174,18 @@ export const sendPushToUsers = async (
             data: dataPayload,
             android: {
               priority: "high",
-              notification: { channel_id: "noldg_default" },
+              notification: {
+                channel_id: "noldg_default",
+                sound: "default",
+                default_vibrate_timings: true,
+              },
+            },
+            apns: {
+              payload: {
+                aps: {
+                  sound: "default",
+                },
+              },
             },
           },
         }),
@@ -197,9 +211,44 @@ export const sendPushToUsers = async (
   return { configured: true, sent, failed, pruned: deadTokenIds.length };
 };
 
+export const runWithPushContext = (fn) =>
+  pushContextStorage.run({ pushes: [], hasCourseFanout: false }, fn);
+
+export const markCourseFanoutQueued = () => {
+  const ctx = pushContextStorage.getStore();
+  if (ctx) ctx.hasCourseFanout = true;
+};
+
 export const schedulePushDispatch = (payload) => {
   if (!isPushConfigured() || !payload?.userIds?.length) return;
+  const ctx = pushContextStorage.getStore();
+  if (ctx) {
+    ctx.pushes.push(payload);
+    return;
+  }
   setImmediate(() => {
     void sendPushToUsers(payload).catch(() => {});
   });
+};
+
+// Flushes all queued push notifications & course fanout rows before a Vercel serverless response closes.
+export const flushPendingPushDispatches = async ({ runCourseFanout } = {}) => {
+  const ctx = pushContextStorage.getStore();
+  if (!ctx) return;
+
+  const deadline = Date.now() + FCM_REQUEST_TIMEOUT_MS;
+  if (ctx.hasCourseFanout && typeof runCourseFanout === "function") {
+    ctx.hasCourseFanout = false;
+    for (let step = 0; step < 5 && Date.now() < deadline; step += 1) {
+      const processed = await runCourseFanout().catch(() => false);
+      if (!processed) break;
+    }
+  }
+
+  if (!isPushConfigured() || ctx.pushes.length === 0) return;
+  const queued = ctx.pushes.splice(0, ctx.pushes.length);
+  await Promise.race([
+    Promise.allSettled(queued.map((item) => sendPushToUsers(item))),
+    new Promise((resolve) => setTimeout(resolve, Math.max(500, deadline - Date.now()))),
+  ]);
 };
