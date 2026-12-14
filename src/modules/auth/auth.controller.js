@@ -11,9 +11,20 @@ import {
   getClientDeviceInfo,
   getMaxDevicesForStudent,
   getWebAutoSwitchPolicy,
+  isPlayReviewDemoPhone,
   parseCookies,
   WEB_DEVICE_AUTO_SWITCH_ACTION,
 } from "../user/device.utils.js";
+import {
+  ACCOUNT_DELETION_GRACE_DAYS,
+  computeDeletionSchedule,
+  computeGraceDaysRemaining,
+  createDeletionDecisionToken,
+  finalizePermanentAccountDeletion,
+  isDeletionExpired,
+  purgeExpiredPendingDeletionIfNeeded,
+  verifyDeletionDecisionToken,
+} from "./account-deletion.utils.js";
 
 const dummyPasswordHash = "$2b$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.";
 const refreshLifetimeMs = 30 * 24 * 60 * 60 * 1000;
@@ -114,9 +125,10 @@ export const register = async (req, res, next) => {
   const normalizedParentPhone = parentPhone ? normalizePhone(parentPhone) : undefined;
   const trimmedName = name.trim();
 
-  const userExists = await User.findFirst({
+  const existingUser = await User.findFirst({
     where: { phone: normalizedPhone },
   });
+  const userExists = existingUser && !(await purgeExpiredPendingDeletionIfNeeded(existingUser)) ? existingUser : null;
 
   if (userExists) {
     return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
@@ -232,10 +244,29 @@ export const login = async (req, res, next) => {
   }
 
   const user = await User.findFirst({ where: { phone: normalizedPhone } });
+  if (await purgeExpiredPendingDeletionIfNeeded(user)) {
+    return next(new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS"));
+  }
 
   const passwordMatches = await bcrypt.compare(password, user?.password || dummyPasswordHash);
   if (!user || !passwordMatches) {
     return next(new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS"));
+  }
+
+  if (user.status === userStatuses.PENDING_DELETION) {
+    const now = new Date();
+    if (isDeletionExpired(user, now)) {
+      await finalizePermanentAccountDeletion(user.id, { actorId: user.id, trigger: "grace_period_expired", now });
+      return next(new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS"));
+    }
+    return next(
+      new AppError(messages.user.accountPendingDeletion, 403, "ACCOUNT_PENDING_DELETION", {
+        deletionRequestedAt: user.deletionRequestedAt ? new Date(user.deletionRequestedAt).toISOString() : null,
+        deletionScheduledFor: user.deletionScheduledFor ? new Date(user.deletionScheduledFor).toISOString() : null,
+        graceDaysRemaining: computeGraceDaysRemaining(user.deletionScheduledFor, now),
+        deletionDecisionToken: createDeletionDecisionToken(user),
+      })
+    );
   }
 
   if (user.status !== userStatuses.ACTIVE) {
@@ -252,13 +283,26 @@ export const login = async (req, res, next) => {
     if (!currentUser || currentUser.password !== user.password) {
       throw new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS");
     }
+    if (currentUser.status === userStatuses.PENDING_DELETION) {
+      const now = new Date();
+      throw new AppError(messages.user.accountPendingDeletion, 403, "ACCOUNT_PENDING_DELETION", {
+        deletionRequestedAt: currentUser.deletionRequestedAt ? new Date(currentUser.deletionRequestedAt).toISOString() : null,
+        deletionScheduledFor: currentUser.deletionScheduledFor ? new Date(currentUser.deletionScheduledFor).toISOString() : null,
+        graceDaysRemaining: computeGraceDaysRemaining(currentUser.deletionScheduledFor, now),
+        deletionDecisionToken: createDeletionDecisionToken(currentUser),
+      });
+    }
     if (currentUser.status !== userStatuses.ACTIVE) {
       throw new AppError(messages.user.accountSuspended, 403, "ACCOUNT_SUSPENDED");
     }
 
     const now = new Date();
 
-    if (currentUser.roles === roles.STUDENT && typeof transaction.device?.findMany === "function") {
+    if (
+      currentUser.roles === roles.STUDENT &&
+      !isPlayReviewDemoPhone(currentUser.phone) &&
+      typeof transaction.device?.findMany === "function"
+    ) {
       const registeredDevices = await transaction.device.findMany({
         where: { userId: user.id, revokedAt: null },
         select: { id: true, deviceId: true, lastSeenAt: true, createdAt: true },
@@ -339,10 +383,18 @@ export const login = async (req, res, next) => {
 
   if (session.deviceBlocked) {
     const isNative = req.get?.("x-client") === "native";
+    const deviceChangeToken = createDeviceChangeToken(user, deviceInfo);
     if (!isNative && res?.cookie) {
-      res.cookie("deviceChangeToken", createDeviceChangeToken(user, deviceInfo), deviceChangeCookieOptions());
+      res.cookie("deviceChangeToken", deviceChangeToken, deviceChangeCookieOptions());
     }
-    return next(new AppError(messages.auth.deviceLimitReached, 403, "DEVICE_NOT_REGISTERED"));
+    return next(
+      new AppError(
+        messages.auth.deviceLimitReached,
+        403,
+        "DEVICE_NOT_REGISTERED",
+        isNative ? { deviceChangeToken } : undefined
+      )
+    );
   }
 
   const { token, refreshToken } = session;
@@ -601,8 +653,8 @@ export const updateUserProfile = async (req, res, next) => {
 
   const normalizedPhone = phone ? normalizePhone(phone) : undefined;
   if (normalizedPhone && normalizedPhone !== user.phone) {
-    const phoneExists = await User.findFirst({ where: { phone: normalizedPhone, id: { not: user.id } } });
-    if (phoneExists) {
+    const existingPhoneUser = await User.findFirst({ where: { phone: normalizedPhone, id: { not: user.id } } });
+    if (existingPhoneUser && !(await purgeExpiredPendingDeletionIfNeeded(existingPhoneUser))) {
       return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
     }
   }
@@ -624,5 +676,184 @@ export const updateUserProfile = async (req, res, next) => {
     success: true,
     data: result,
     user: result,
+  });
+};
+
+// Schedule account deletion with a 30-day grace period and revoke all active sessions immediately.
+export const deleteMyAccount = async (req, res, next) => {
+  const { password } = req.body;
+  const userId = req.authUser.id || req.authUser._id;
+  const user = await User.findUnique({ where: { id: userId } });
+
+  if (!user || user.status !== userStatuses.ACTIVE) {
+    return next(new AppError(messages.user.notExist, 404));
+  }
+
+  if (user.roles === roles.SUPER_ADMIN) {
+    return next(new AppError(messages.user.selfDeleteForbidden, 403, "SELF_DELETE_FORBIDDEN"));
+  }
+
+  const passwordMatches = await bcrypt.compare(password, user.password);
+  if (!passwordMatches) {
+    return next(new AppError(messages.auth.passwordIncorrect, 400, "PASSWORD_INCORRECT"));
+  }
+
+  const now = new Date();
+  const { deletionRequestedAt, deletionScheduledFor } = computeDeletionSchedule(now);
+
+  await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${user.id} FOR UPDATE`;
+    await transaction.user.update({
+      where: { id: user.id },
+      data: {
+        status: userStatuses.PENDING_DELETION,
+        deletionRequestedAt,
+        deletionScheduledFor,
+        sessionVersion: { increment: 1 },
+        activeDeviceId: null,
+        activeSessionExpiresAt: null,
+      },
+    });
+
+    await transaction.refreshToken?.updateMany?.({
+      where: { userId: user.id, revokedAt: null },
+      data: { revokedAt: now },
+    });
+    await transaction.device?.updateMany?.({
+      where: { userId: user.id, revokedAt: null },
+      data: { status: deviceStatuses.INACTIVE, revokedAt: now },
+    });
+    await transaction.devicePushToken?.deleteMany?.({ where: { userId: user.id } });
+    await transaction.passwordReset?.deleteMany?.({ where: { userId: user.id } });
+    await transaction.notificationConnection?.deleteMany?.({ where: { userId: user.id } });
+    await transaction.playbackSession?.updateMany?.({
+      where: { studentId: user.id, status: "active" },
+      data: { status: "closed", closedAt: now },
+    });
+
+    await transaction.auditLog?.create?.({
+      data: {
+        actorId: user.id,
+        action: "account_deletion_scheduled",
+        entityType: "user",
+        entityId: user.id,
+        details: {
+          role: user.roles,
+          deletionRequestedAt: deletionRequestedAt.toISOString(),
+          deletionScheduledFor: deletionScheduledFor.toISOString(),
+          graceDays: ACCOUNT_DELETION_GRACE_DAYS,
+        },
+      },
+    });
+  });
+
+  if (req.get?.("x-client") !== "native") {
+    clearRefreshCookie(res);
+    clearDeviceChangeCookie(res);
+  }
+
+  return res.status(200).json({
+    message: messages.user.accountDeletionScheduled,
+    success: true,
+    status: userStatuses.PENDING_DELETION,
+    deletionRequestedAt: deletionRequestedAt.toISOString(),
+    deletionScheduledFor: deletionScheduledFor.toISOString(),
+    graceDays: ACCOUNT_DELETION_GRACE_DAYS,
+  });
+};
+
+// Cancel a pending deletion during the 30-day grace period and restore the account to active status.
+export const reactivateMyAccount = async (req, res, next) => {
+  const payload = verifyDeletionDecisionToken(req.body.deletionDecisionToken);
+  if (!payload) {
+    return next(new AppError(messages.user.invalidDeletionToken, 401, "INVALID_DELETION_TOKEN"));
+  }
+
+  const now = new Date();
+  const outcome = await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${payload._id} FOR UPDATE`;
+    const user = await transaction.user.findUnique({ where: { id: payload._id } });
+    if (!user || user.sessionVersion !== payload.sessionVersion || user.status !== userStatuses.PENDING_DELETION) {
+      return { status: "invalid" };
+    }
+    if (isDeletionExpired(user, now)) {
+      return { status: "expired", userId: user.id };
+    }
+
+    await transaction.user.update({
+      where: { id: user.id },
+      data: {
+        status: userStatuses.ACTIVE,
+        deletionRequestedAt: null,
+        deletionScheduledFor: null,
+        sessionVersion: { increment: 1 },
+      },
+    });
+
+    await transaction.auditLog?.create?.({
+      data: {
+        actorId: user.id,
+        action: "account_reactivated",
+        entityType: "user",
+        entityId: user.id,
+        details: { role: user.roles, reactivatedAt: now.toISOString() },
+      },
+    });
+
+    return { status: "reactivated" };
+  });
+
+  if (outcome.status === "expired") {
+    await finalizePermanentAccountDeletion(outcome.userId, {
+      actorId: outcome.userId,
+      trigger: "grace_period_expired",
+      now,
+    });
+    return next(new AppError(messages.user.accountAlreadyDeleted, 410, "ACCOUNT_ALREADY_DELETED"));
+  }
+
+  if (outcome.status !== "reactivated") {
+    return next(new AppError(messages.user.invalidDeletionToken, 401, "INVALID_DELETION_TOKEN"));
+  }
+
+  return res.status(200).json({
+    message: messages.user.accountReactivated,
+    success: true,
+    reactivated: true,
+  });
+};
+
+// Immediately finalize permanent anonymization & erasure for an account in the 30-day pending-deletion window.
+export const permanentlyDeleteMyAccount = async (req, res, next) => {
+  const payload = verifyDeletionDecisionToken(req.body.deletionDecisionToken);
+  if (!payload) {
+    return next(new AppError(messages.user.invalidDeletionToken, 401, "INVALID_DELETION_TOKEN"));
+  }
+
+  const user = await User.findUnique({ where: { id: payload._id } });
+  if (!user || user.sessionVersion !== payload.sessionVersion || user.status !== userStatuses.PENDING_DELETION) {
+    return next(new AppError(messages.user.invalidDeletionToken, 401, "INVALID_DELETION_TOKEN"));
+  }
+
+  if (user.roles === roles.SUPER_ADMIN) {
+    return next(new AppError(messages.user.selfDeleteForbidden, 403, "SELF_DELETE_FORBIDDEN"));
+  }
+
+  const now = new Date();
+  await finalizePermanentAccountDeletion(user.id, {
+    actorId: user.id,
+    trigger: "user_immediate",
+    now,
+  });
+
+  if (req.get?.("x-client") !== "native") {
+    clearRefreshCookie(res);
+    clearDeviceChangeCookie(res);
+  }
+
+  return res.status(200).json({
+    message: messages.user.accountDeleted,
+    success: true,
+    deleted: true,
   });
 };

@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from "crypto";
 import { prisma } from "../../../db/index.js";
+import { normalizePhone } from "../../utils/phone.js";
 
 const DEVICE_COOKIE_NAME = "noldgDevice";
 const DEVICE_COOKIE_LIFETIME_MS = 365 * 24 * 60 * 60 * 1000;
@@ -102,6 +103,18 @@ export const getWebAutoSwitchPolicy = () => {
 export const getDeviceLimit = () => {
   const deviceLimit = Number.parseInt(process.env.MAX_DEVICES_PER_USER, 10);
   return Number.isInteger(deviceLimit) && deviceLimit > 0 ? deviceLimit : 1;
+};
+
+// Optional multi-device allowlist strictly for Google Play / App Store reviewer demo accounts.
+export const isPlayReviewDemoPhone = (phone) => {
+  const raw = (process.env.PLAY_REVIEW_DEMO_PHONES || "").trim();
+  const target = normalizePhone(phone);
+  if (!raw || !target) return false;
+  const allowlist = raw
+    .split(",")
+    .map((entry) => normalizePhone(entry.trim()))
+    .filter(Boolean);
+  return allowlist.includes(target);
 };
 
 // Prefer the live platform setting for student device count, falling back cleanly to the default.

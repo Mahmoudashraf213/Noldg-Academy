@@ -1,5 +1,6 @@
 import { prisma } from "../../db/index.js";
 import { messages } from "./constant/messages.js";
+import { purgeExpiredPendingDeletions } from "../modules/auth/account-deletion.utils.js";
 
 export const cleanupSecurityRecords = async () => {
   const now = new Date();
@@ -12,6 +13,7 @@ export const cleanupSecurityRecords = async () => {
     prisma.notificationFanout.deleteMany({ where: { status: "completed", createdAt: { lt: retention } } }),
     prisma.mediaCleanupTask.deleteMany({ where: { status: "completed", createdAt: { lt: retention } } }),
   ]);
+  await purgeExpiredPendingDeletions(now);
 };
 
 export const startSecurityCleanup = () => {

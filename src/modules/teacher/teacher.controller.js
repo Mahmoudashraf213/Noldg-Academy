@@ -24,6 +24,7 @@ import { queueMediaCleanup } from "../../utils/media-cleanup.js";
 import { syncTeacherCourses } from "../course/course.utils.js";
 import { calculateProductPricing } from "../product/product.utils.js";
 import { normalizePhone } from "../../utils/phone.js";
+import { purgeExpiredPendingDeletionIfNeeded } from "../auth/account-deletion.utils.js";
 
 const LEGACY_TO_TARGET_SYSTEM = {
   al_azhar: "azhar",
@@ -169,9 +170,10 @@ export const signupTeacher = async (req, res, next) => {
 
   const normalizedPhone = normalizePhone(phone);
   const trimmedName = name.trim();
-  const userExists = await User.findFirst({
+  const existingUser = await User.findFirst({
     where: { phone: normalizedPhone },
   });
+  const userExists = existingUser && !(await purgeExpiredPendingDeletionIfNeeded(existingUser)) ? existingUser : null;
 
   if (userExists) {
     return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));

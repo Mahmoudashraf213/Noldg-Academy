@@ -65,7 +65,7 @@ export const authenticateDeviceChange = async (req, res, next) => {
   }
 
   const cookies = parseCookies(req);
-  const rawToken = cookies.deviceChangeToken;
+  const rawToken = req.get?.("x-device-change-token")?.trim() || cookies.deviceChangeToken;
   if (!rawToken) return next(new AppError(messages.auth.tokenMissing, 401, "UNAUTHORIZED"));
 
   const payload = verifyToken(rawToken);

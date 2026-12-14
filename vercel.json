@@ -6,5 +6,11 @@
     "index.js": {
       "maxDuration": 300
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/jobs/security",
+      "schedule": "0 3 * * *"
+    }
+  ]
 }

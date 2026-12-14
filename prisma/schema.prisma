@@ -16,6 +16,8 @@ model User {
   isVerified              Boolean   @default(true)
   status                  String    @default("active") @db.VarChar(32)
   suspensionReason        String?   @db.VarChar(1000)
+  deletionRequestedAt     DateTime? @db.Timestamptz(3)
+  deletionScheduledFor    DateTime? @db.Timestamptz(3)
   sessionVersion          Int       @default(0)
   activeDeviceId          String?   @db.VarChar(255)
   activeSessionExpiresAt  DateTime? @db.Timestamptz(3)
@@ -59,6 +61,7 @@ model User {
   updatedPlatformSettings PlatformSettings[] @relation("PlatformSettingsUpdater")
 
   @@index([name])
+  @@index([status, deletionScheduledFor])
   @@map("users")
 }
 
