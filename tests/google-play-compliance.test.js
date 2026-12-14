@@ -410,15 +410,41 @@ test("PLAY_REVIEW_DEMO_PHONES allowlist and public settings mobileApp version po
         transferInstructions: null,
         orderExpiryHours: 48,
         quizUnlockWatchPercentage: 75,
+        androidLatestVersionCode: 7,
+        androidMinVersionCode: 5,
       }),
     };
 
     const res = createMockRes();
     await getSettings({}, res);
     assert.equal(res.statusCode, 200);
+    // DB values (latest=7, min=5) automatically enforce >= 2 versions behind -> min=6
     assert.deepEqual(res.body.data.mobileApp, {
-      minAndroidVersionCode: 3,
-      latestAndroidVersionCode: 5,
+      minAndroidVersionCode: 6,
+      latestAndroidVersionCode: 7,
+      playStoreUrl: "https://play.google.com/store/apps/details?id=academy.noldg.app",
+    });
+
+    // Security / immediate force update (min=7, latest=7) enforces min=7
+    prisma.platformSettings = {
+      upsert: async () => ({
+        platformName: "Noldg Academy",
+        supportEmail: null,
+        supportPhone: "+201000000000",
+        socialLinks: null,
+        paymentInstructions: null,
+        transferInstructions: null,
+        orderExpiryHours: 48,
+        quizUnlockWatchPercentage: 75,
+        androidLatestVersionCode: 7,
+        androidMinVersionCode: 7,
+      }),
+    };
+    const resForced = createMockRes();
+    await getSettings({}, resForced);
+    assert.deepEqual(resForced.body.data.mobileApp, {
+      minAndroidVersionCode: 7,
+      latestAndroidVersionCode: 7,
       playStoreUrl: "https://play.google.com/store/apps/details?id=academy.noldg.app",
     });
   } finally {

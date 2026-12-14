@@ -18,6 +18,8 @@ const publicSettingsSelect = {
   transferInstructions: true,
   orderExpiryHours: true,
   quizUnlockWatchPercentage: true,
+  androidLatestVersionCode: true,
+  androidMinVersionCode: true,
 };
 
 const adminSettingsSelect = {
@@ -52,6 +54,11 @@ export const formatTargetAdminSettings = (saved) => {
     maxOpenOrdersPerStudent: Math.min(10, Math.max(1, Number(saved.maxOpenOrdersPerStudent ?? 3))),
     supportWhatsappNumber: phone,
     transferInstructions: normalizeTransferInstructions(saved),
+    androidLatestVersionCode: Math.max(1, Number(saved.androidLatestVersionCode ?? 6)),
+    androidMinVersionCode: Math.min(
+      Math.max(1, Number(saved.androidLatestVersionCode ?? 6)),
+      Math.max(1, Number(saved.androidMinVersionCode ?? 5))
+    ),
     updatedBy: saved.updatedBy ? { id: saved.updatedBy.id, name: saved.updatedBy.name } : null,
     updatedAt: saved.updatedAt.toISOString(),
   };
@@ -68,12 +75,26 @@ export const getAdminSettings = async (req, res) => {
   return res.status(200).json({ message: messages.settings.fetchedSuccessfully, success: true, data: settings });
 };
 
-const resolveMobileAppPolicy = () => {
-  const minRaw = Number.parseInt(process.env.ANDROID_MIN_VERSION_CODE || "1", 10);
-  const latestRaw = Number.parseInt(process.env.ANDROID_LATEST_VERSION_CODE || String(minRaw || 1), 10);
-  const minAndroidVersionCode = Number.isInteger(minRaw) && minRaw >= 1 ? minRaw : 1;
-  const latestAndroidVersionCode =
-    Number.isInteger(latestRaw) && latestRaw >= minAndroidVersionCode ? latestRaw : minAndroidVersionCode;
+const resolveMobileAppPolicy = (saved) => {
+  const envMinRaw = Number.parseInt(process.env.ANDROID_MIN_VERSION_CODE || "", 10);
+  const envLatestRaw = Number.parseInt(process.env.ANDROID_LATEST_VERSION_CODE || "", 10);
+  const hasDbLatest = Number.isInteger(saved?.androidLatestVersionCode) && saved.androidLatestVersionCode >= 1;
+  const hasDbMin = Number.isInteger(saved?.androidMinVersionCode) && saved.androidMinVersionCode >= 1;
+  const latestAndroidVersionCode = hasDbLatest
+    ? saved.androidLatestVersionCode
+    : Number.isInteger(envLatestRaw) && envLatestRaw >= 1
+      ? envLatestRaw
+      : 6;
+  const configuredMin = hasDbMin
+    ? saved.androidMinVersionCode
+    : Number.isInteger(envMinRaw) && envMinRaw >= 1
+      ? envMinRaw
+      : Math.max(1, latestAndroidVersionCode - 1);
+  // Automatically enforce a mandatory update whenever a client is >= 2 versions behind latest.
+  const minAndroidVersionCode = Math.min(
+    latestAndroidVersionCode,
+    Math.max(configuredMin, Math.max(1, latestAndroidVersionCode - 1))
+  );
   const playStoreUrl = (process.env.ANDROID_PLAY_STORE_URL || "").trim();
   return {
     minAndroidVersionCode,
@@ -99,7 +120,7 @@ export const getSettings = async (req, res) => {
       transferInstructions,
       paymentInstructions: settings.paymentInstructions || transferInstructions.ar,
       supportWhatsappNumber: settings.supportPhone || DEFAULT_WHATSAPP_NUMBER,
-      mobileApp: resolveMobileAppPolicy(),
+      mobileApp: resolveMobileAppPolicy(settings),
     },
   });
 };
@@ -171,6 +192,12 @@ export const patchTargetAdminSettings = async (req, res) => {
     dbPatch.transferInstructions = patch.transferInstructions;
     dbPatch.paymentInstructions = patch.transferInstructions.ar;
   }
+  if (patch.androidLatestVersionCode !== undefined) {
+    dbPatch.androidLatestVersionCode = patch.androidLatestVersionCode;
+  }
+  if (patch.androidMinVersionCode !== undefined) {
+    dbPatch.androidMinVersionCode = patch.androidMinVersionCode;
+  }
 
   const formatted = await prisma.$transaction(async (transaction) => {
     const existing = await transaction.platformSettings.upsert({
@@ -185,6 +212,11 @@ export const patchTargetAdminSettings = async (req, res) => {
       },
       include: { updatedBy: { select: { id: true, name: true } } },
     });
+    const nextLatest = dbPatch.androidLatestVersionCode ?? existing.androidLatestVersionCode ?? 6;
+    const nextMin = dbPatch.androidMinVersionCode ?? existing.androidMinVersionCode ?? 5;
+    if (nextMin > nextLatest) {
+      dbPatch.androidMinVersionCode = nextLatest;
+    }
     const beforeAll = formatTargetAdminSettings(existing);
     const saved = await transaction.platformSettings.update({
       where: { settingsKey: "platform" },

@@ -45,6 +45,8 @@ export const adminPatchSettingsSchema = joi.object({
     ar: joi.string().trim().min(1).max(5000).required(),
     en: joi.string().trim().min(1).max(5000).required(),
   }).optional(),
+  androidLatestVersionCode: joi.number().integer().min(1).max(999999).optional(),
+  androidMinVersionCode: joi.number().integer().min(1).max(999999).optional(),
 }).min(1);
 
 export const validateAdminSettingsPatch = (req, res, next) => {

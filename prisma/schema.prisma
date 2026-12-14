@@ -435,6 +435,8 @@ model PlatformSettings {
   maxOpenOrdersPerStudent   Int      @default(3)
   maxDevicesPerStudent      Int      @default(1)
   quizUnlockWatchPercentage Int      @default(75)
+  androidLatestVersionCode  Int      @default(6)
+  androidMinVersionCode     Int      @default(5)
   updatedById               String?  @db.VarChar(24)
   createdAt                 DateTime @default(now()) @db.Timestamptz(3)
   updatedAt                 DateTime @updatedAt @db.Timestamptz(3)
