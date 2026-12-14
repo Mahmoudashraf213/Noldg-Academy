@@ -329,6 +329,10 @@ export const updateUserStatus = async (req, res, next) => {
     return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
   }
 
+  if (user.status === userStatuses.DELETED) {
+    return next(new AppError(messages.user.accountAlreadyDeleted, 409, "ACCOUNT_ALREADY_DELETED"));
+  }
+
   if (user.status === status) {
     return res.status(200).json({
       message: messages.user.updated,
@@ -354,6 +358,7 @@ export const updateUserStatus = async (req, res, next) => {
       data: {
         status,
         suspensionReason: status === userStatuses.SUSPENDED ? req.body.reason : null,
+        ...(status === userStatuses.ACTIVE && { deletionRequestedAt: null, deletionScheduledFor: null }),
         sessionVersion: { increment: 1 },
         activeDeviceId: null,
         activeSessionExpiresAt: null,

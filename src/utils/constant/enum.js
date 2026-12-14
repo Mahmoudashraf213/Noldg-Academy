@@ -10,6 +10,8 @@ export const roles = {
 export const userStatuses = {
   ACTIVE: "active",
   SUSPENDED: "suspended",
+  PENDING_DELETION: "pending_deletion",
+  DELETED: "deleted",
 };
 
 // Device registration states and transfer-request decisions.

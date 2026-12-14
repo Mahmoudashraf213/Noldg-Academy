@@ -16,6 +16,8 @@ import {
   registrationOptionsSchema,
   changePasswordSchema,
   refreshSessionSchema,
+  deleteAccountSchema,
+  deletionDecisionSchema,
 } from "./auth.validation.js";
 import {
   getUserProfile,
@@ -27,6 +29,9 @@ import {
   changePassword,
   changePasswordWithSession,
   refreshSession,
+  deleteMyAccount,
+  reactivateMyAccount,
+  permanentlyDeleteMyAccount,
 } from "./auth.controller.js";
 
 const authRouter = Router();
@@ -101,6 +106,25 @@ authRouter.get("/", isAuthenticated(), asyncHandler(getUserProfile));
 authRouter.get("/me", isAuthenticated(), asyncHandler(getUserProfile));
 
 authRouter.patch("/me", isAuthenticated(), isValid(updateUserSchema), asyncHandler(updateUserProfile));
+authRouter.delete(
+  "/me",
+  isAuthenticated(),
+  rateLimit({ scope: "delete-account", limit: 5, windowMs: 3600000, key: (req) => req.authUser.id }),
+  isValid(deleteAccountSchema),
+  asyncHandler(deleteMyAccount)
+);
+authRouter.post(
+  "/me/reactivate",
+  rateLimit({ scope: "account-reactivate-ip", limit: 15, windowMs: 900000 }),
+  isValid(deletionDecisionSchema),
+  asyncHandler(reactivateMyAccount)
+);
+authRouter.post(
+  "/me/delete-permanently",
+  rateLimit({ scope: "account-delete-permanent-ip", limit: 10, windowMs: 3600000 }),
+  isValid(deletionDecisionSchema),
+  asyncHandler(permanentlyDeleteMyAccount)
+);
 authRouter.put("/update", isAuthenticated(), isValid(updateUserSchema), asyncHandler(updateUserProfile));
 
 export default authRouter;

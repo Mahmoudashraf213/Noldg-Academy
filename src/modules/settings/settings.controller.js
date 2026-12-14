@@ -68,6 +68,20 @@ export const getAdminSettings = async (req, res) => {
   return res.status(200).json({ message: messages.settings.fetchedSuccessfully, success: true, data: settings });
 };
 
+const resolveMobileAppPolicy = () => {
+  const minRaw = Number.parseInt(process.env.ANDROID_MIN_VERSION_CODE || "1", 10);
+  const latestRaw = Number.parseInt(process.env.ANDROID_LATEST_VERSION_CODE || String(minRaw || 1), 10);
+  const minAndroidVersionCode = Number.isInteger(minRaw) && minRaw >= 1 ? minRaw : 1;
+  const latestAndroidVersionCode =
+    Number.isInteger(latestRaw) && latestRaw >= minAndroidVersionCode ? latestRaw : minAndroidVersionCode;
+  const playStoreUrl = (process.env.ANDROID_PLAY_STORE_URL || "").trim();
+  return {
+    minAndroidVersionCode,
+    latestAndroidVersionCode,
+    ...(playStoreUrl ? { playStoreUrl } : {}),
+  };
+};
+
 // Reuse the platform singleton without exposing commission or infrastructure settings.
 export const getSettings = async (req, res) => {
   const settings = await prisma.platformSettings.upsert({
@@ -85,6 +99,7 @@ export const getSettings = async (req, res) => {
       transferInstructions,
       paymentInstructions: settings.paymentInstructions || transferInstructions.ar,
       supportWhatsappNumber: settings.supportPhone || DEFAULT_WHATSAPP_NUMBER,
+      mobileApp: resolveMobileAppPolicy(),
     },
   });
 };

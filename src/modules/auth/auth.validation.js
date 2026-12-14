@@ -53,3 +53,16 @@ export const changePasswordSchema = joi.object({
 export const refreshSessionSchema = joi.object({
   refreshToken: joi.string().max(128).optional(),
 });
+
+export const deleteAccountSchema = joi.object({
+  password: joi
+    .string()
+    .custom((value, helpers) =>
+      Buffer.byteLength(value, "utf8") <= 72 ? value : helpers.error("any.invalid")
+    )
+    .required(),
+});
+
+export const deletionDecisionSchema = joi.object({
+  deletionDecisionToken: joi.string().trim().min(20).max(2048).required(),
+});
