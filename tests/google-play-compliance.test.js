@@ -13,8 +13,10 @@ const {
 } = await import("../src/modules/auth/auth.controller.js");
 const { purgeExpiredPendingDeletions } = await import("../src/modules/auth/account-deletion.utils.js");
 const { authenticateDeviceChange } = await import("../src/modules/device/device.controller.js");
-const { isPlayReviewDemoPhone } = await import("../src/modules/user/device.utils.js");
+const { isPlayReviewDemoPhone, hashDeviceToken } = await import("../src/modules/user/device.utils.js");
 const { getSettings } = await import("../src/modules/settings/settings.controller.js");
+const { bootStrap } = await import("../src/bootStrap.js");
+const { default: express } = await import("express");
 const { User, prisma } = await import("../db/index.js");
 
 const createMockRes = () => {
@@ -457,5 +459,176 @@ test("PLAY_REVIEW_DEMO_PHONES allowlist and public settings mobileApp version po
     if (prevUrl === undefined) delete process.env.ANDROID_PLAY_STORE_URL;
     else process.env.ANDROID_PLAY_STORE_URL = prevUrl;
     prisma.platformSettings = origSettings;
+  }
+});
+
+test("native SSAID upgrade migrates matching legacy device row in-place and returns full login profile", async () => {
+  const passwordHash = await bcrypt.hash("Pass12345!", 4);
+  const origFindFirst = User.findFirst;
+  const origTx = prisma.$transaction;
+
+  const legacyRawId = "legacy-uuid-1234-5678";
+  const ssaidRawId = "ssaid:abcdef0123456789";
+  const legacyHash = hashDeviceToken(`native:${legacyRawId}`);
+  const ssaidHash = hashDeviceToken(`native:${ssaidRawId}`);
+
+  const studentUser = {
+    id: "student-migrate-1",
+    name: "Omar Student",
+    phone: "+201055556666",
+    roles: "student",
+    status: "active",
+    isVerified: true,
+    sessionVersion: 2,
+    password: passwordHash,
+    track: { id: "track-1", name: "الدبلومة الأمريكية", system: "american_diploma", stage: "secondary", grade: 1 },
+    teacherProfile: null,
+  };
+
+  try {
+    User.findFirst = async () => studentUser;
+    let migratedRecord = null;
+    prisma.$transaction = async (fn) =>
+      fn({
+        $queryRaw: async () => [{ id: studentUser.id }],
+        user: {
+          findUnique: async () => studentUser,
+          update: async () => ({}),
+        },
+        device: {
+          findMany: async () => [{ id: "dev-legacy-row", deviceId: legacyHash, lastSeenAt: new Date(), createdAt: new Date() }],
+          update: async ({ where, data }) => {
+            migratedRecord = { id: where.id, deviceId: data.deviceId };
+            return migratedRecord;
+          },
+          updateMany: async () => ({ count: 1 }),
+          upsert: async () => ({}),
+        },
+        refreshToken: { updateMany: async () => ({ count: 0 }), create: async () => ({}) },
+        platformSettings: { findUnique: async () => ({ maxDevicesPerStudent: 1 }) },
+      });
+
+    // 1) Matching legacy UUID proof migrates the Device row to the durable SSAID hash cleanly
+    const res = createMockRes();
+    let err = null;
+    await login(
+      {
+        body: { phone: "01055556666", password: "Pass12345!" },
+        ip: "127.0.0.1",
+        get: (header) => {
+          const h = header.toLowerCase();
+          if (h === "x-client") return "native";
+          if (h === "x-device-id") return ssaidRawId;
+          if (h === "x-legacy-device-id") return legacyRawId;
+          if (h === "user-agent") return "Android Capacitor";
+          return "";
+        },
+      },
+      res,
+      (e) => { err = e; }
+    );
+    assert.equal(err, null);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(migratedRecord, { id: "dev-legacy-row", deviceId: ssaidHash });
+    assert.equal(typeof res.body.refreshToken, "string");
+    assert.equal(res.body.user.track.name, "الدبلومة الأمريكية");
+
+    // 2) Spoofed/mismatched legacy ID is STILL blocked with 403 DEVICE_NOT_REGISTERED
+    migratedRecord = null;
+    let blockedErr = null;
+    await login(
+      {
+        body: { phone: "01055556666", password: "Pass12345!" },
+        ip: "127.0.0.1",
+        get: (header) => {
+          const h = header.toLowerCase();
+          if (h === "x-client") return "native";
+          if (h === "x-device-id") return "ssaid:otherdevice9999";
+          if (h === "x-legacy-device-id") return "wrong-legacy-uuid-9999";
+          if (h === "user-agent") return "Android Capacitor";
+          return "";
+        },
+      },
+      createMockRes(),
+      (e) => { blockedErr = e; }
+    );
+    assert.equal(blockedErr?.statusCode, 403);
+    assert.equal(blockedErr?.code, "DEVICE_NOT_REGISTERED");
+    assert.equal(migratedRecord, null);
+
+    // 3) Teacher login includes flattened teacherProfile fields directly (zero /auth/me needed)
+    const teacherUser = {
+      id: "teacher-fast-1",
+      name: "Ms. Sara",
+      phone: "+201077778888",
+      roles: "teacher",
+      status: "active",
+      isVerified: true,
+      sessionVersion: 1,
+      password: passwordHash,
+      track: null,
+      teacherProfile: {
+        approvalStatus: "approved",
+        rejectionReason: null,
+        bio: "Physics teacher",
+        profileImage: { url: "https://res.cloudinary.com/demo/image/upload/t.jpg" },
+      },
+    };
+    User.findFirst = async () => teacherUser;
+    prisma.$transaction = async (fn) =>
+      fn({
+        $queryRaw: async () => [{ id: teacherUser.id }],
+        user: { findUnique: async () => teacherUser, update: async () => ({}) },
+        device: { updateMany: async () => ({ count: 0 }), upsert: async () => ({}) },
+        refreshToken: { updateMany: async () => ({ count: 0 }), create: async () => ({}) },
+      });
+    const teacherRes = createMockRes();
+    let teacherErr = null;
+    await login(
+      {
+        body: { phone: "01077778888", password: "Pass12345!" },
+        ip: "127.0.0.1",
+        get: (h) => (h.toLowerCase() === "x-client" ? "native" : h.toLowerCase() === "x-device-id" ? ssaidRawId : ""),
+      },
+      teacherRes,
+      (e) => { teacherErr = e; }
+    );
+    assert.equal(teacherErr, null);
+    assert.equal(teacherRes.statusCode, 200);
+    assert.equal(teacherRes.body.user.applicationStatus, "approved");
+    assert.equal(teacherRes.body.user.bio, "Physics teacher");
+    assert.equal(teacherRes.body.user.avatarUrl, "https://res.cloudinary.com/demo/image/upload/t.jpg");
+    assert.equal(teacherRes.body.user.teacherProfile, undefined);
+  } finally {
+    User.findFirst = origFindFirst;
+    prisma.$transaction = origTx;
+  }
+});
+
+test("CORS preflight advertises 24h Access-Control-Max-Age to eliminate repeated mobile OPTIONS round-trips", async () => {
+  const prevOrigin = process.env.CLIENT_ORIGIN;
+  process.env.CLIENT_ORIGIN = "https://localhost,https://noldg-academy-eg.pages.dev";
+  const app = express();
+  bootStrap(app, express);
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const { port } = server.address();
+    const res = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://localhost",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type,x-client,x-device-id,x-legacy-device-id",
+      },
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("access-control-allow-origin"), "https://localhost");
+    assert.equal(res.headers.get("access-control-max-age"), "86400");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (prevOrigin === undefined) delete process.env.CLIENT_ORIGIN;
+    else process.env.CLIENT_ORIGIN = prevOrigin;
   }
 });

@@ -67,7 +67,22 @@ export const getClientDeviceInfo = (req, res) => {
   const isNative = req.get?.("x-client") === "native";
   const nativeDeviceId = isNative ? req.get?.("x-device-id")?.trim() : undefined;
   if (nativeDeviceId && nativeDeviceId.length <= 255) {
-    return { deviceId: hashDeviceToken(`native:${nativeDeviceId}`), ipAddress, userAgent, label, clientType: "native" };
+    const rawLegacyId = req.get?.("x-legacy-device-id")?.trim();
+    const legacyDeviceId =
+      rawLegacyId &&
+      rawLegacyId.length >= 8 &&
+      rawLegacyId.length <= 255 &&
+      rawLegacyId !== nativeDeviceId
+        ? hashDeviceToken(`native:${rawLegacyId}`)
+        : undefined;
+    return {
+      deviceId: hashDeviceToken(`native:${nativeDeviceId}`),
+      ...(legacyDeviceId && { legacyDeviceId }),
+      ipAddress,
+      userAgent,
+      label,
+      clientType: "native",
+    };
   }
 
   const cookies = parseCookies(req);

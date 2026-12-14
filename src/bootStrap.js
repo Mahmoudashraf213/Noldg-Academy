@@ -69,6 +69,7 @@ export const bootStrap = (app, express) => {
     methods: "GET,HEAD,PUT,PATCH,POST,DELETE",
     credentials: true,
     exposedHeaders: ["Retry-After"],
+    maxAge: 86400,
   };
   app.use(cors(corsOptions));
   // routes

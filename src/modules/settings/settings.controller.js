@@ -54,10 +54,10 @@ export const formatTargetAdminSettings = (saved) => {
     maxOpenOrdersPerStudent: Math.min(10, Math.max(1, Number(saved.maxOpenOrdersPerStudent ?? 3))),
     supportWhatsappNumber: phone,
     transferInstructions: normalizeTransferInstructions(saved),
-    androidLatestVersionCode: Math.max(1, Number(saved.androidLatestVersionCode ?? 6)),
+    androidLatestVersionCode: Math.max(1, Number(saved.androidLatestVersionCode ?? 7)),
     androidMinVersionCode: Math.min(
-      Math.max(1, Number(saved.androidLatestVersionCode ?? 6)),
-      Math.max(1, Number(saved.androidMinVersionCode ?? 5))
+      Math.max(1, Number(saved.androidLatestVersionCode ?? 7)),
+      Math.max(1, Number(saved.androidMinVersionCode ?? 6))
     ),
     updatedBy: saved.updatedBy ? { id: saved.updatedBy.id, name: saved.updatedBy.name } : null,
     updatedAt: saved.updatedAt.toISOString(),
@@ -84,7 +84,7 @@ const resolveMobileAppPolicy = (saved) => {
     ? saved.androidLatestVersionCode
     : Number.isInteger(envLatestRaw) && envLatestRaw >= 1
       ? envLatestRaw
-      : 6;
+      : 7;
   const configuredMin = hasDbMin
     ? saved.androidMinVersionCode
     : Number.isInteger(envMinRaw) && envMinRaw >= 1
@@ -212,8 +212,8 @@ export const patchTargetAdminSettings = async (req, res) => {
       },
       include: { updatedBy: { select: { id: true, name: true } } },
     });
-    const nextLatest = dbPatch.androidLatestVersionCode ?? existing.androidLatestVersionCode ?? 6;
-    const nextMin = dbPatch.androidMinVersionCode ?? existing.androidMinVersionCode ?? 5;
+    const nextLatest = dbPatch.androidLatestVersionCode ?? existing.androidLatestVersionCode ?? 7;
+    const nextMin = dbPatch.androidMinVersionCode ?? existing.androidMinVersionCode ?? 6;
     if (nextMin > nextLatest) {
       dbPatch.androidMinVersionCode = nextLatest;
     }

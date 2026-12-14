@@ -67,6 +67,20 @@ const publicUser = (user) => {
   return userData;
 };
 
+// Flatten optional teacherProfile fields into the public user envelope (shared by login & /me).
+const formatPublicProfile = (user) => {
+  const { teacherProfile, ...account } = publicUser(user);
+  return {
+    ...account,
+    ...(teacherProfile && {
+      bio: teacherProfile.bio,
+      ...(teacherProfile.profileImage?.url && { avatarUrl: teacherProfile.profileImage.url }),
+      applicationStatus: teacherProfile.approvalStatus,
+      rejectionReason: teacherProfile.rejectionReason,
+    }),
+  };
+};
+
 // Create an access token using the configured session lifetime.
 const createToken = (user, deviceId) => {
   const payload = {
@@ -243,7 +257,13 @@ export const login = async (req, res, next) => {
     return next(new AppError(messages.auth.loginIdentifierRequired, 400));
   }
 
-  const user = await User.findFirst({ where: { phone: normalizedPhone } });
+  const user = await User.findFirst({
+    where: { phone: normalizedPhone },
+    include: {
+      track: { select: { id: true, name: true, system: true, stage: true, grade: true } },
+      teacherProfile: { select: { approvalStatus: true, rejectionReason: true, bio: true, profileImage: true } },
+    },
+  });
   if (await purgeExpiredPendingDeletionIfNeeded(user)) {
     return next(new AppError(messages.user.invalidCredentials, 401, "INVALID_CREDENTIALS"));
   }
@@ -303,13 +323,31 @@ export const login = async (req, res, next) => {
       !isPlayReviewDemoPhone(currentUser.phone) &&
       typeof transaction.device?.findMany === "function"
     ) {
-      const registeredDevices = await transaction.device.findMany({
-        where: { userId: user.id, revokedAt: null },
-        select: { id: true, deviceId: true, lastSeenAt: true, createdAt: true },
-        orderBy: [{ lastSeenAt: "asc" }, { createdAt: "asc" }],
-      });
-      const maxDevices = await getMaxDevicesForStudent(transaction);
-      const isKnownDevice = registeredDevices.some((item) => item.deviceId === deviceId);
+      const [registeredDevices, maxDevices] = await Promise.all([
+        transaction.device.findMany({
+          where: { userId: user.id, revokedAt: null },
+          select: { id: true, deviceId: true, lastSeenAt: true, createdAt: true },
+          orderBy: [{ lastSeenAt: "asc" }, { createdAt: "asc" }],
+        }),
+        getMaxDevicesForStudent(transaction),
+      ]);
+      let isKnownDevice = registeredDevices.some((item) => item.deviceId === deviceId);
+      if (
+        !isKnownDevice &&
+        deviceInfo.clientType === "native" &&
+        deviceInfo.legacyDeviceId &&
+        typeof transaction.device?.update === "function"
+      ) {
+        const legacyMatch = registeredDevices.find((item) => item.deviceId === deviceInfo.legacyDeviceId);
+        if (legacyMatch) {
+          // Seamlessly upgrade an already-registered legacy random UUID row to the durable native SSAID.
+          await transaction.device.update({
+            where: { id: legacyMatch.id },
+            data: { deviceId, label, ipAddress, userAgent, lastSeenAt: now },
+          });
+          isKnownDevice = true;
+        }
+      }
       if (!isKnownDevice && registeredDevices.length >= maxDevices) {
         const autoSwitched = await tryAutoSwitchWebStudentDevice({
           transaction,
@@ -329,55 +367,60 @@ export const login = async (req, res, next) => {
     const sessionToken = createToken({ ...currentUser, sessionVersion: nextVersion }, deviceId);
     const tokenPayload = verifyToken(sessionToken);
     const activeSessionExpiresAt = tokenPayload.exp === undefined ? null : new Date(tokenPayload.exp * 1000);
-
-    await transaction.user.update({
-      where: { id: user.id },
-      data: {
-        sessionVersion: { increment: 1 },
-        activeDeviceId: deviceId,
-        activeSessionExpiresAt,
-      },
-    });
-
-    await transaction.device.updateMany({
-      where: { userId: user.id, status: deviceStatuses.ACTIVE },
-      data: { status: deviceStatuses.INACTIVE },
-    });
-
-    await transaction.device.upsert({
-      where: { userId_deviceId: { userId: user.id, deviceId } },
-      update: {
-        label,
-        ipAddress,
-        userAgent,
-        status: deviceStatuses.ACTIVE,
-        revokedAt: null,
-        lastSeenAt: now,
-      },
-      create: {
-        userId: user.id,
-        deviceId,
-        label,
-        ipAddress,
-        userAgent,
-        status: deviceStatuses.ACTIVE,
-        revokedAt: null,
-        lastSeenAt: now,
-      },
-    });
-
-    await transaction.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } });
     const refreshToken = randomBytes(32).toString("base64url");
-    await transaction.refreshToken.create({
-      data: {
-        tokenHash: hashRefreshToken(refreshToken),
-        familyId: randomBytes(32).toString("hex"),
-        userId: user.id,
-        deviceId,
-        sessionVersion: nextVersion,
-        expiresAt: new Date(now.getTime() + refreshLifetimeMs),
-      },
-    });
+
+    await Promise.all([
+      transaction.user.update({
+        where: { id: user.id },
+        data: {
+          sessionVersion: { increment: 1 },
+          activeDeviceId: deviceId,
+          activeSessionExpiresAt,
+        },
+      }),
+      transaction.device.updateMany({
+        where: { userId: user.id, status: deviceStatuses.ACTIVE },
+        data: { status: deviceStatuses.INACTIVE },
+      }),
+      transaction.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+    ]);
+
+    await Promise.all([
+      transaction.device.upsert({
+        where: { userId_deviceId: { userId: user.id, deviceId } },
+        update: {
+          label,
+          ipAddress,
+          userAgent,
+          status: deviceStatuses.ACTIVE,
+          revokedAt: null,
+          lastSeenAt: now,
+        },
+        create: {
+          userId: user.id,
+          deviceId,
+          label,
+          ipAddress,
+          userAgent,
+          status: deviceStatuses.ACTIVE,
+          revokedAt: null,
+          lastSeenAt: now,
+        },
+      }),
+      transaction.refreshToken.create({
+        data: {
+          tokenHash: hashRefreshToken(refreshToken),
+          familyId: randomBytes(32).toString("hex"),
+          userId: user.id,
+          deviceId,
+          sessionVersion: nextVersion,
+          expiresAt: new Date(now.getTime() + refreshLifetimeMs),
+        },
+      }),
+    ]);
     return { token: sessionToken, refreshToken };
   });
 
@@ -410,7 +453,7 @@ export const login = async (req, res, next) => {
     token,
     accessToken: token,
     expiresInSeconds: tokenExpiresInSeconds(token),
-    user: publicUser(user),
+    user: formatPublicProfile(user),
     ...(isNative && { refreshToken }),
   });
 };
@@ -605,16 +648,7 @@ export const getUserProfile = async (req, res, next) => {
     return next(new AppError(messages.user.notExist, 404));
   }
 
-  const { teacherProfile, ...account } = publicUser(user);
-  const data = {
-    ...account,
-    ...(teacherProfile && {
-      bio: teacherProfile.bio,
-      ...(teacherProfile.profileImage?.url && { avatarUrl: teacherProfile.profileImage.url }),
-      applicationStatus: teacherProfile.approvalStatus,
-      rejectionReason: teacherProfile.rejectionReason,
-    }),
-  };
+  const data = formatPublicProfile(user);
   return res.status(200).json({
     message: messages.user.fetchedSuccessfully,
     success: true,
