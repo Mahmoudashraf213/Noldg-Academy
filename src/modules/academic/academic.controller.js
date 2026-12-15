@@ -6,6 +6,7 @@ import {
   roles,
 } from "../../utils/constant/enum.js";
 import { StudyTrack, Subject, TrackSubject, prisma } from "../../../db/index.js";
+import { getCompanionSubjectIds } from "./academic-specialty.js";
 
 const LEGACY_TO_TARGET_SYSTEM = {
   al_azhar: "azhar",
@@ -37,11 +38,22 @@ export const getPublicAcademicCatalog = async (req, res) => {
     },
     orderBy: [{ system: "asc" }, { stage: "asc" }, { grade: "asc" }],
   });
+  const subjectIdByName = new Map();
+  for (const track of tracks) {
+    for (const { subject } of track.trackSubjects) {
+      if (!subjectIdByName.has(subject.name)) {
+        subjectIdByName.set(subject.name, subject.id);
+      }
+    }
+  }
   return res.status(200).json({
     systems: Object.values(academicSystems).map(toTargetSystem),
     tracks: tracks.map(({ trackSubjects, system, stage, ...track }) => ({
       ...track, system: toTargetSystem(system), stage: toTargetStage(stage),
-      subjects: trackSubjects.map(({ subject }) => subject),
+      subjects: trackSubjects.map(({ subject }) => ({
+        ...subject,
+        companionSubjectIds: getCompanionSubjectIds(subject.name, subjectIdByName),
+      })),
     })),
   });
 };

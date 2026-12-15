@@ -25,6 +25,7 @@ import { syncTeacherCourses } from "../course/course.utils.js";
 import { calculateProductPricing } from "../product/product.utils.js";
 import { normalizePhone } from "../../utils/phone.js";
 import { purgeExpiredPendingDeletionIfNeeded } from "../auth/account-deletion.utils.js";
+import { isSingleSpecialtySelection } from "../academic/academic-specialty.js";
 
 const LEGACY_TO_TARGET_SYSTEM = {
   al_azhar: "azhar",
@@ -147,7 +148,7 @@ const validateOfferings = async (offerings) => {
       track: { is: { isActive: true, NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } } } },
       subject: { is: { isActive: true } },
     },
-    select: { trackId: true, subjectId: true },
+    select: { trackId: true, subjectId: true, subject: { select: { name: true } } },
   });
   const activeKeys = new Set(
     links.map(({ trackId, subjectId }) => `${trackId}:${subjectId}`)
@@ -155,6 +156,10 @@ const validateOfferings = async (offerings) => {
 
   if (keys.some((key) => !activeKeys.has(key))) {
     return { error: messages.teacher.offeringNotFound };
+  }
+
+  if (!isSingleSpecialtySelection(links)) {
+    return { error: messages.teacher.singleSpecialtyRequired, code: "SINGLE_SPECIALTY_ONLY" };
   }
 
   return { value: offerings };
@@ -165,7 +170,7 @@ export const signupTeacher = async (req, res, next) => {
   const { name, phone, password, bio, offerings } = req.body;
   const validation = await validateOfferings(offerings);
   if (validation.error) {
-    return next(new AppError(validation.error, 400));
+    return next(new AppError(validation.error, 400, validation.code));
   }
 
   const normalizedPhone = normalizePhone(phone);
@@ -242,7 +247,7 @@ export const applyAsTeacher = async (req, res, next) => {
 
   const validation = await validateOfferings(req.body.offerings);
   if (validation.error) {
-    return next(new AppError(validation.error, 400));
+    return next(new AppError(validation.error, 400, validation.code));
   }
 
   const existingApplication = await TeacherProfile.findUnique({

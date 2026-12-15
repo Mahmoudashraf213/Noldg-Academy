@@ -145,6 +145,7 @@ export const messages = {
         profileNotFound: "Approved teacher profile not found",
         offeringNotFound: "One or more selected subjects are not linked to active study tracks",
         duplicateOffering: "A teaching subject cannot be selected more than once for the same study track",
+        singleSpecialtyRequired: "Teachers can register under one subject specialty only",
         userNotEligible: "Only teacher accounts can resubmit rejected applications",
         userNotActive: "Only active teacher accounts can be approved",
         approvalRequired: "Teacher account approval is required",
