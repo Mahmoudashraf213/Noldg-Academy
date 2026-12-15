@@ -14,7 +14,7 @@ test("allows one subject across multiple stages, systems, and grades", () => {
   assert.equal(isSingleSpecialtySelection(links), true);
 });
 
-test("allows smart specialty companions (Physics + Integrated Sciences + Science, Math + Statistics, History + Social Studies)", () => {
+test("allows smart specialty companions (Physics + Integrated Sciences + Science, History + Social Studies)", () => {
   assert.equal(
     isSingleSpecialtySelection([
       { trackId: "prep1", subjectId: "sub-sci", subject: { name: "العلوم" } },
@@ -29,14 +29,6 @@ test("allows smart specialty companions (Physics + Integrated Sciences + Science
       { trackId: "lang-prep3", subjectId: "sub-lsci", subject: { name: "Science" } },
       { trackId: "lang-sec1", subjectId: "sub-lint", subject: { name: "Integrated Sciences" } },
       { trackId: "lang-sec2", subjectId: "sub-lchem", subject: { name: "Chemistry" } },
-    ]),
-    true,
-  );
-
-  assert.equal(
-    isSingleSpecialtySelection([
-      { trackId: "sec2", subjectId: "sub-math", subject: { name: "الرياضيات" } },
-      { trackId: "sec3", subjectId: "sub-stat", subject: { name: "الإحصاء" } },
     ]),
     true,
   );

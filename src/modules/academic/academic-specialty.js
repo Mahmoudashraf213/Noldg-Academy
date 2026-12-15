@@ -10,8 +10,6 @@ const FOUNDATION_COMPANIONS = new Map([
   ["Chemistry", ["Integrated Sciences", "Science"]],
   ["Biology", ["Integrated Sciences", "Science"]],
   ["Integrated Sciences", ["Science"]],
-  ["الرياضيات", ["الإحصاء"]],
-  ["Math", ["Statistics"]],
   ["التاريخ", ["الدراسات الاجتماعية"]],
   ["الجغرافيا", ["الدراسات الاجتماعية"]],
 ]);
