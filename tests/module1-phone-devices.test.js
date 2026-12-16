@@ -411,3 +411,63 @@ test("device change request submission, admin approval/rejection, and device rev
     prisma.$transaction = oldTransaction;
   }
 });
+
+test("blocked-device lookup hides stale approvals and same-device approval leaves slot open", async () => {
+  const oldReqFindFirst = prisma.deviceChangeRequest.findFirst;
+  const oldDevFindFirst = prisma.device.findFirst;
+  const oldTransaction = prisma.$transaction;
+  const res = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return body; } };
+  const next = (error) => { if (error) throw error; };
+  const now = new Date();
+  let lastWhere = null;
+  let activeDevice = null;
+  let upserted = false;
+  try {
+    prisma.deviceChangeRequest.findFirst = async ({ where }) => {
+      lastWhere = where;
+      return { id: "req-old", userId: "stu1", requestedDeviceId: "dev-hash-a", status: "approved", reason: "", rejectionReason: null, newDeviceLabel: "Android", createdAt: now, decidedAt: now };
+    };
+    prisma.device.findFirst = async () => activeDevice;
+
+    // Stale approval (device slot not active) -> 404 DEVICE_NOT_REGISTERED so blocked user can submit a fresh request.
+    await assert.rejects(
+      getMyDeviceChangeRequest({ deviceActor: { userId: "stu1", deviceId: "dev-hash-a", fromDeviceChangeToken: true } }, res, next),
+      (error) => error.statusCode === 404 && error.code === "DEVICE_NOT_REGISTERED"
+    );
+    assert.ok(Array.isArray(lastWhere.OR), "blocked lookup must scope query to pending or current device");
+
+    // Once the device is actively registered, blocked lookup returns approved cleanly.
+    activeDevice = { id: "dev-active" };
+    const approvedView = await getMyDeviceChangeRequest({ deviceActor: { userId: "stu1", deviceId: "dev-hash-a", fromDeviceChangeToken: true } }, res, next);
+    assert.equal(approvedView.status, "approved");
+
+    // Approving a request created from the SAME device (Devices tab reset) revokes it without re-registering it.
+    prisma.$transaction = async (callback) => callback({
+      $queryRaw: async () => [{ id: "req-same" }],
+      deviceChangeRequest: {
+        findUnique: async () => ({ id: "req-same", userId: "stu1", requestedDeviceId: "same-hash", status: "pending", reason: "Reset", newDeviceLabel: "Android", userAgent: "Android", ipAddress: "1.1.1.1", createdAt: now }),
+        update: async ({ data }) => ({ id: "req-same", userId: "stu1", requestedDeviceId: "same-hash", reason: "Reset", rejectionReason: null, newDeviceLabel: "Android", userAgent: "Android", createdAt: now, ...data, user: { id: "stu1", name: "Mona", phone: "01159597297", activeDeviceId: null, devices: [] } }),
+      },
+      device: {
+        findFirst: async () => ({ id: "dev1", userId: "stu1", deviceId: "same-hash", revokedAt: null }),
+        update: async () => ({}),
+        upsert: async () => { upserted = true; return {}; },
+      },
+      user: { findUnique: async () => ({ id: "stu1", activeDeviceId: "same-hash" }), update: async () => ({}), findMany: async () => [] },
+      playbackSession: { updateMany: async () => ({ count: 0 }) },
+      refreshToken: { updateMany: async () => ({ count: 1 }) },
+      auditLog: { create: async () => ({}) },
+      notificationFanout: { upsert: async () => ({}) },
+    });
+    await approveDeviceChangeRequest({
+      authUser: { id: "admin1" },
+      validatedParams: { requestId: "req-same" },
+      body: { replaceDeviceId: "dev1" },
+    }, res, next);
+    assert.equal(upserted, false, "approving same-device request must not re-register the revoked device");
+  } finally {
+    prisma.deviceChangeRequest.findFirst = oldReqFindFirst;
+    prisma.device.findFirst = oldDevFindFirst;
+    prisma.$transaction = oldTransaction;
+  }
+});

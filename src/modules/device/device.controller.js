@@ -87,6 +87,7 @@ export const authenticateDeviceChange = async (req, res, next) => {
     label: payload.label || deriveDeviceLabel(payload.userAgent),
     ipAddress: payload.ipAddress || "unknown",
     userAgent: payload.userAgent || "unknown",
+    fromDeviceChangeToken: true,
   };
   return next();
 };
@@ -154,14 +155,35 @@ export const createDeviceChangeRequest = async (req, res, next) => {
   return res.status(201).json(formatStudentRequest(created));
 };
 
-// Return the student's latest device-change request or 404 when none exists.
+// Return the student's latest device-change request or 404 when none applies.
+// When called from the blocked-device screen (scoped device_change token), never surface
+// a stale approved request belonging to another device or a revoked device slot.
 export const getMyDeviceChangeRequest = async (req, res, next) => {
+  const actor = req.deviceActor;
+  const isBlockedLookup = Boolean(actor.fromDeviceChangeToken && actor.deviceId);
   const latest = await DeviceChangeRequest.findFirst({
-    where: { userId: req.deviceActor.userId },
+    where: isBlockedLookup
+      ? {
+          userId: actor.userId,
+          OR: [
+            { status: deviceChangeRequestStatuses.PENDING },
+            { requestedDeviceId: actor.deviceId },
+          ],
+        }
+      : { userId: actor.userId },
     orderBy: { createdAt: "desc" },
   });
   if (!latest) {
     return next(new AppError(messages.device.requestNotFound, 404, "DEVICE_NOT_REGISTERED"));
+  }
+  if (isBlockedLookup && latest.status === deviceChangeRequestStatuses.APPROVED) {
+    const activeRegistered = await Device.findFirst({
+      where: { userId: actor.userId, deviceId: actor.deviceId, revokedAt: null },
+      select: { id: true },
+    });
+    if (!activeRegistered) {
+      return next(new AppError(messages.device.requestNotFound, 404, "DEVICE_NOT_REGISTERED"));
+    }
   }
   return res.status(200).json(formatStudentRequest(latest));
 };
@@ -245,27 +267,32 @@ export const approveDeviceChangeRequest = async (req, res, next) => {
       await transaction.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } });
     }
 
-    await transaction.device.upsert({
-      where: { userId_deviceId: { userId: record.userId, deviceId: record.requestedDeviceId } },
-      update: {
-        label: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
-        ipAddress: record.ipAddress || "unknown",
-        userAgent: record.userAgent || "unknown",
-        status: deviceStatuses.INACTIVE,
-        revokedAt: null,
-        lastSeenAt: now,
-      },
-      create: {
-        userId: record.userId,
-        deviceId: record.requestedDeviceId,
-        label: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
-        ipAddress: record.ipAddress || "unknown",
-        userAgent: record.userAgent || "unknown",
-        status: deviceStatuses.INACTIVE,
-        revokedAt: null,
-        lastSeenAt: now,
-      },
-    });
+    // Pre-register the requesting device only when it differs from the revoked device.
+    // When a student requested a reset from their currently signed-in device (Devices tab),
+    // leave the slot open so their next login on the replacement device registers cleanly.
+    if (record.requestedDeviceId && record.requestedDeviceId !== oldDevice.deviceId) {
+      await transaction.device.upsert({
+        where: { userId_deviceId: { userId: record.userId, deviceId: record.requestedDeviceId } },
+        update: {
+          label: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
+          ipAddress: record.ipAddress || "unknown",
+          userAgent: record.userAgent || "unknown",
+          status: deviceStatuses.INACTIVE,
+          revokedAt: null,
+          lastSeenAt: now,
+        },
+        create: {
+          userId: record.userId,
+          deviceId: record.requestedDeviceId,
+          label: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
+          ipAddress: record.ipAddress || "unknown",
+          userAgent: record.userAgent || "unknown",
+          status: deviceStatuses.INACTIVE,
+          revokedAt: null,
+          lastSeenAt: now,
+        },
+      });
+    }
 
     const decided = await transaction.deviceChangeRequest.update({
       where: { id: record.id },
