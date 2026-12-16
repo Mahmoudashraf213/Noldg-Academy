@@ -181,7 +181,8 @@ test("push token controller registers and unregisters tokens for the authenticat
       assert.equal(create.userId, "user-1");
       assert.equal(create.platform, "android");
       assert.equal(create.deviceId, "dev-1");
-      return { id: "row-1", platform: "android", updatedAt: now };
+      assert.equal(create.appVersionCode, 14);
+      return { id: "row-1", platform: "android", locale: "ar", appVersionCode: 14, updatedAt: now };
     };
     prisma.devicePushToken.deleteMany = async ({ where }) => {
       assert.deepEqual(where, { token: "fcm-device-token-12345", userId: "user-1" });
@@ -192,7 +193,7 @@ test("push token controller registers and unregisters tokens for the authenticat
     const registered = await registerPushToken(
       {
         authUser: { id: "user-1", activeDeviceId: "dev-1" },
-        body: { token: "fcm-device-token-12345", platform: "android" },
+        body: { token: "fcm-device-token-12345", platform: "android", appVersionCode: 14 },
       },
       res,
     );
@@ -200,6 +201,7 @@ test("push token controller registers and unregisters tokens for the authenticat
       id: "row-1",
       platform: "android",
       locale: "ar",
+      appVersionCode: 14,
       registered: true,
       updatedAt: now.toISOString(),
     });
@@ -242,6 +244,28 @@ test("localizePushNotification translates external FCM copy for Arabic tokens an
     locale: "en",
   });
   assert.deepEqual(keptEn, { title: "Account status changed", body: "Ahmed: active" });
+
+  const appUpdateAr = localizePushNotification({
+    type: "app_update_available",
+    title: "New app update available",
+    body: "Update Noldg to v1.0.13 for the latest improvements.",
+    locale: "ar",
+  });
+  assert.deepEqual(appUpdateAr, {
+    title: "يتوفر تحديث جديد للتطبيق",
+    body: "تتوفر نسخة أحدث من تطبيق نولدج (v1.0.13). اضغط لتحديث التطبيق الآن.",
+  });
+
+  const forcedUpdateAr = localizePushNotification({
+    type: "app_update_available",
+    title: "Required app update available",
+    body: "Please update Noldg to v1.0.13 now to continue safely.",
+    locale: "ar",
+  });
+  assert.deepEqual(forcedUpdateAr, {
+    title: "يلزم تحديث تطبيق نولدج",
+    body: "يرجى تحديث تطبيق نولدج إلى الإصدار (v1.0.13) الآن للاستمرار بأمان.",
+  });
 });
 
 test("getClientDeviceInfo trusts sanitized x-device-label for native clients only", () => {

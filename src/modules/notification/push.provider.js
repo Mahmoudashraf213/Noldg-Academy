@@ -131,7 +131,7 @@ const isDeadFcmTokenError = (status, errorPayload) => {
 // Dispatches FCM HTTP v1 push notifications to registered devices for the target users.
 // Cleanly no-ops when Firebase credentials are not configured in the environment.
 export const sendPushToUsers = async (
-  { userIds = [], title, body, type, entityId, data = {} },
+  { userIds = [], title, body, type, entityId, data = {}, tokenWhere },
   { fetchImpl = fetch, db = prisma } = {},
 ) => {
   const account = parseServiceAccount();
@@ -141,7 +141,10 @@ export const sendPushToUsers = async (
   }
 
   const tokens = await db.devicePushToken.findMany({
-    where: { userId: { in: uniqueUserIds } },
+    where: {
+      userId: { in: uniqueUserIds },
+      ...(tokenWhere && typeof tokenWhere === "object" ? tokenWhere : {}),
+    },
     select: { id: true, token: true, locale: true },
   });
   if (tokens.length === 0) {

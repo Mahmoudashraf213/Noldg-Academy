@@ -17,6 +17,7 @@ export const registerPushTokenSchema = joi.object({
   platform: joi.string().valid("android", "ios", "web").required(),
   deviceId: joi.string().trim().max(255).optional().allow("", null),
   locale: joi.string().trim().valid("ar", "en").optional(),
+  appVersionCode: joi.number().integer().min(1).max(999999).optional().allow(null),
 });
 
 export const unregisterPushTokenSchema = joi.object({

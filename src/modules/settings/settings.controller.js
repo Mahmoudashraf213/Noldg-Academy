@@ -1,7 +1,12 @@
 import { prisma } from "../../../db/index.js";
+import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
 import { roles } from "../../utils/constant/enum.js";
-import { fanoutNotification } from "../notification/notification.utils.js";
+import { fanoutNotification, notifyOutdatedAndroidUsers } from "../notification/notification.utils.js";
+import {
+  formatPublicReleaseInfo,
+  resolvePublishedAndroidRelease,
+} from "./published-release.utils.js";
 
 const DEFAULT_WHATSAPP_NUMBER = "+201000000000";
 const DEFAULT_TRANSFER_INSTRUCTIONS = {
@@ -41,10 +46,11 @@ const normalizeTransferInstructions = (saved) => {
   return { ar, en };
 };
 
-export const formatTargetAdminSettings = (saved) => {
+export const formatTargetAdminSettings = (saved, publishedRelease = null) => {
   const phone = typeof saved.supportPhone === "string" && saved.supportPhone.trim().length >= 4
     ? saved.supportPhone.trim()
     : DEFAULT_WHATSAPP_NUMBER;
+  const publishedAndroidRelease = formatPublicReleaseInfo(publishedRelease);
   return {
     platformCommissionPercent: Math.round(Number(saved.commissionPercentage ?? 20) * 100) / 100,
     maxDevicesPerStudent: Math.min(5, Math.max(1, Number(saved.maxDevicesPerStudent ?? 1))),
@@ -59,6 +65,7 @@ export const formatTargetAdminSettings = (saved) => {
       Math.max(1, Number(saved.androidLatestVersionCode ?? 7)),
       Math.max(1, Number(saved.androidMinVersionCode ?? 6))
     ),
+    ...(publishedAndroidRelease ? { publishedAndroidRelease } : {}),
     updatedBy: saved.updatedBy ? { id: saved.updatedBy.id, name: saved.updatedBy.name } : null,
     updatedAt: saved.updatedAt.toISOString(),
   };
@@ -75,16 +82,21 @@ export const getAdminSettings = async (req, res) => {
   return res.status(200).json({ message: messages.settings.fetchedSuccessfully, success: true, data: settings });
 };
 
-const resolveMobileAppPolicy = (saved) => {
+export const resolveMobileAppPolicy = (saved, publishedRelease = null) => {
   const envMinRaw = Number.parseInt(process.env.ANDROID_MIN_VERSION_CODE || "", 10);
   const envLatestRaw = Number.parseInt(process.env.ANDROID_LATEST_VERSION_CODE || "", 10);
   const hasDbLatest = Number.isInteger(saved?.androidLatestVersionCode) && saved.androidLatestVersionCode >= 1;
   const hasDbMin = Number.isInteger(saved?.androidMinVersionCode) && saved.androidMinVersionCode >= 1;
-  const latestAndroidVersionCode = hasDbLatest
+  const rawLatest = hasDbLatest
     ? saved.androidLatestVersionCode
     : Number.isInteger(envLatestRaw) && envLatestRaw >= 1
       ? envLatestRaw
       : 7;
+  // Defense in depth: never require a version code higher than the live published APK release.
+  const latestAndroidVersionCode =
+    publishedRelease?.source === "live" && Number.isInteger(publishedRelease.versionCode) && publishedRelease.versionCode >= 1
+      ? Math.min(rawLatest, publishedRelease.versionCode)
+      : rawLatest;
   const configuredMin = hasDbMin
     ? saved.androidMinVersionCode
     : Number.isInteger(envMinRaw) && envMinRaw >= 1
@@ -105,12 +117,15 @@ const resolveMobileAppPolicy = (saved) => {
 
 // Reuse the platform singleton without exposing commission or infrastructure settings.
 export const getSettings = async (req, res) => {
-  const settings = await prisma.platformSettings.upsert({
-    where: { settingsKey: "platform" },
-    update: {},
-    create: { id: "platform", settingsKey: "platform" },
-    select: publicSettingsSelect,
-  });
+  const [settings, publishedRelease] = await Promise.all([
+    prisma.platformSettings.upsert({
+      where: { settingsKey: "platform" },
+      update: {},
+      create: { id: "platform", settingsKey: "platform" },
+      select: publicSettingsSelect,
+    }),
+    resolvePublishedAndroidRelease(),
+  ]);
   const transferInstructions = normalizeTransferInstructions(settings);
   return res.status(200).json({
     message: messages.settings.fetchedSuccessfully,
@@ -120,7 +135,7 @@ export const getSettings = async (req, res) => {
       transferInstructions,
       paymentInstructions: settings.paymentInstructions || transferInstructions.ar,
       supportWhatsappNumber: settings.supportPhone || DEFAULT_WHATSAPP_NUMBER,
-      mobileApp: resolveMobileAppPolicy(settings),
+      mobileApp: resolveMobileAppPolicy(settings, publishedRelease),
     },
   });
 };
@@ -162,23 +177,26 @@ export const updateSettings = async (req, res) => {
 
 // GET /api/admin/settings (Target Blueprint 3.0 — SUPER_ADMIN only).
 export const getTargetAdminSettings = async (req, res) => {
-  const saved = await prisma.platformSettings.upsert({
-    where: { settingsKey: "platform" },
-    update: {},
-    create: {
-      id: "platform",
-      settingsKey: "platform",
-      supportPhone: DEFAULT_WHATSAPP_NUMBER,
-      paymentInstructions: DEFAULT_TRANSFER_INSTRUCTIONS.ar,
-      transferInstructions: DEFAULT_TRANSFER_INSTRUCTIONS,
-    },
-    include: { updatedBy: { select: { id: true, name: true } } },
-  });
-  return res.status(200).json(formatTargetAdminSettings(saved));
+  const [saved, publishedRelease] = await Promise.all([
+    prisma.platformSettings.upsert({
+      where: { settingsKey: "platform" },
+      update: {},
+      create: {
+        id: "platform",
+        settingsKey: "platform",
+        supportPhone: DEFAULT_WHATSAPP_NUMBER,
+        paymentInstructions: DEFAULT_TRANSFER_INSTRUCTIONS.ar,
+        transferInstructions: DEFAULT_TRANSFER_INSTRUCTIONS,
+      },
+      include: { updatedBy: { select: { id: true, name: true } } },
+    }),
+    resolvePublishedAndroidRelease(),
+  ]);
+  return res.status(200).json(formatTargetAdminSettings(saved, publishedRelease));
 };
 
 // PATCH /api/admin/settings (Target Blueprint 3.0 — SUPER_ADMIN only).
-export const patchTargetAdminSettings = async (req, res) => {
+export const patchTargetAdminSettings = async (req, res, next) => {
   const patch = req.body;
   const dbPatch = { updatedById: req.authUser.id };
   if (patch.platformCommissionPercent !== undefined) dbPatch.commissionPercentage = patch.platformCommissionPercent;
@@ -199,6 +217,30 @@ export const patchTargetAdminSettings = async (req, res) => {
     dbPatch.androidMinVersionCode = patch.androidMinVersionCode;
   }
 
+  const updatingAndroidVersion =
+    patch.androidLatestVersionCode !== undefined || patch.androidMinVersionCode !== undefined;
+  const publishedRelease = await resolvePublishedAndroidRelease({ forceRefresh: updatingAndroidVersion });
+
+  if (updatingAndroidVersion && publishedRelease?.versionCode >= 1) {
+    const capErrorDetails = {};
+    const maxAllowed = publishedRelease.versionCode;
+    const capMsg = `Cannot exceed latest published APK version (${publishedRelease.tagName}, code ${maxAllowed})`;
+    if (patch.androidLatestVersionCode !== undefined && patch.androidLatestVersionCode > maxAllowed) {
+      capErrorDetails.androidLatestVersionCode = capMsg;
+    }
+    if (patch.androidMinVersionCode !== undefined && patch.androidMinVersionCode > maxAllowed) {
+      capErrorDetails.androidMinVersionCode = capMsg;
+    }
+    if (Object.keys(capErrorDetails).length > 0) {
+      const error = new AppError("Invalid platform settings", 400, "SETTINGS_INVALID", {
+        fields: capErrorDetails,
+        ...capErrorDetails,
+      });
+      if (typeof next === "function") return next(error);
+      throw error;
+    }
+  }
+
   const formatted = await prisma.$transaction(async (transaction) => {
     const existing = await transaction.platformSettings.upsert({
       where: { settingsKey: "platform" },
@@ -212,18 +254,26 @@ export const patchTargetAdminSettings = async (req, res) => {
       },
       include: { updatedBy: { select: { id: true, name: true } } },
     });
-    const nextLatest = dbPatch.androidLatestVersionCode ?? existing.androidLatestVersionCode ?? 7;
-    const nextMin = dbPatch.androidMinVersionCode ?? existing.androidMinVersionCode ?? 6;
+    const previousLatest = existing.androidLatestVersionCode ?? 7;
+    const previousMin = existing.androidMinVersionCode ?? 6;
+    const nextLatest = dbPatch.androidLatestVersionCode ?? previousLatest;
+    const nextMin = dbPatch.androidMinVersionCode ?? previousMin;
+    if (patch.androidMinVersionCode !== undefined && nextMin > nextLatest) {
+      throw new AppError("Invalid platform settings", 400, "SETTINGS_INVALID", {
+        fields: { androidMinVersionCode: "Minimum version code cannot exceed latest version code" },
+        androidMinVersionCode: "Minimum version code cannot exceed latest version code",
+      });
+    }
     if (nextMin > nextLatest) {
       dbPatch.androidMinVersionCode = nextLatest;
     }
-    const beforeAll = formatTargetAdminSettings(existing);
+    const beforeAll = formatTargetAdminSettings(existing, publishedRelease);
     const saved = await transaction.platformSettings.update({
       where: { settingsKey: "platform" },
       data: dbPatch,
       include: { updatedBy: { select: { id: true, name: true } } },
     });
-    const afterAll = formatTargetAdminSettings(saved);
+    const afterAll = formatTargetAdminSettings(saved, publishedRelease);
     const changedKeys = Object.keys(patch).filter(
       (key) => JSON.stringify(beforeAll[key]) !== JSON.stringify(afterAll[key])
     );
@@ -250,6 +300,26 @@ export const patchTargetAdminSettings = async (req, res) => {
         eventKey: `settings_updated:${saved.updatedAt.toISOString()}`,
         data: { updatedKeys: changedKeys.join(",") },
       }, transaction);
+
+      const latestIncreased = saved.androidLatestVersionCode > previousLatest;
+      const becameForced =
+        saved.androidMinVersionCode >= saved.androidLatestVersionCode &&
+        previousMin < saved.androidLatestVersionCode;
+      if (latestIncreased || becameForced) {
+        const isForced = saved.androidMinVersionCode >= saved.androidLatestVersionCode;
+        const versionName =
+          publishedRelease?.versionCode === saved.androidLatestVersionCode
+            ? publishedRelease.tagName
+            : "";
+        await notifyOutdatedAndroidUsers(
+          {
+            latestVersionCode: saved.androidLatestVersionCode,
+            versionName,
+            isForced,
+          },
+          transaction,
+        );
+      }
     }
 
     return afterAll;

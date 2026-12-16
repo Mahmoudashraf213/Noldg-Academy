@@ -92,6 +92,94 @@ export const startNotificationFanout = () => {
 
 export const notificationManagers = [roles.ADMIN, roles.SUPER_ADMIN];
 
+// Notify active users who hold an Android push token older than latestVersionCode (or unversioned legacy tokens).
+export const notifyOutdatedAndroidUsers = async (
+  { latestVersionCode, versionName = "", isForced = false },
+  transaction = prisma,
+) => {
+  if (!Number.isInteger(latestVersionCode) || latestVersionCode < 1) return { notifiedUsers: 0 };
+  if (typeof transaction?.devicePushToken?.findMany !== "function") return { notifiedUsers: 0 };
+
+  const tokenWhere = {
+    platform: "android",
+    OR: [{ appVersionCode: null }, { appVersionCode: { lt: latestVersionCode } }],
+  };
+  const displayVersion = versionName
+    ? (versionName.startsWith("v") ? versionName : `v${versionName}`)
+    : "";
+  const title = isForced ? "Required app update available" : "New app update available";
+  const body = isForced
+    ? (displayVersion
+        ? `Please update Noldg to ${displayVersion} now to continue safely.`
+        : "Please update Noldg now to continue safely.")
+    : (displayVersion
+        ? `Update Noldg to ${displayVersion} for the latest improvements.`
+        : "A newer version of Noldg is available. Tap to update now.");
+  const entityId = `android-v${latestVersionCode}`;
+  const eventKey = `app_update_available:v${latestVersionCode}:${isForced ? "forced" : "optional"}`;
+  const data = {
+    versionCode: latestVersionCode,
+    ...(displayVersion ? { versionName: displayVersion } : {}),
+    mandatory: isForced,
+  };
+
+  let cursor;
+  let notifiedUsers = 0;
+  const seenUserIds = new Set();
+
+  while (true) {
+    const rows = await transaction.devicePushToken.findMany({
+      where: {
+        ...tokenWhere,
+        user: { status: userStatuses.ACTIVE },
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      select: { id: true, userId: true },
+      orderBy: { id: "asc" },
+      take: 500,
+    });
+    if (!rows.length) break;
+
+    const batchUserIds = [];
+    for (const row of rows) {
+      if (row.userId && !seenUserIds.has(row.userId)) {
+        seenUserIds.add(row.userId);
+        batchUserIds.push(row.userId);
+      }
+    }
+
+    if (batchUserIds.length > 0) {
+      await transaction.notification.createMany({
+        data: batchUserIds.map((userId) => ({
+          userId,
+          type: "app_update_available",
+          title,
+          body,
+          entityId,
+          eventKey,
+          data,
+        })),
+        skipDuplicates: true,
+      });
+      schedulePushDispatch({
+        userIds: batchUserIds,
+        type: "app_update_available",
+        title,
+        body,
+        entityId,
+        data,
+        tokenWhere,
+      });
+      notifiedUsers += batchUserIds.length;
+    }
+
+    if (rows.length < 500) break;
+    cursor = rows.at(-1).id;
+  }
+
+  return { notifiedUsers };
+};
+
 export const getNotificationInbox = async (userId, { page = 1, limit = 20, unread, type } = {}) => {
   const where = { userId, ...(type && { type }), ...(unread !== undefined && { readAt: unread ? null : { not: null } }) };
   const [data, total, unreadCount] = await prisma.$transaction([

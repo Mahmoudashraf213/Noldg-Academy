@@ -88,9 +88,13 @@ const normalizePushLocale = (value) => {
 };
 
 export const registerPushToken = async (req, res) => {
-  const { token, platform, deviceId, locale } = req.body;
+  const { token, platform, deviceId, locale, appVersionCode } = req.body;
   const resolvedDeviceId = (deviceId && String(deviceId).trim()) || req.authUser.activeDeviceId || null;
   const normalizedLocale = normalizePushLocale(locale);
+  const normalizedAppVersionCode =
+    Number.isInteger(appVersionCode) && appVersionCode >= 1 && appVersionCode <= 999999
+      ? appVersionCode
+      : undefined;
   const saved = await prisma.devicePushToken.upsert({
     where: { token },
     update: {
@@ -98,6 +102,7 @@ export const registerPushToken = async (req, res) => {
       platform,
       deviceId: resolvedDeviceId,
       ...(normalizedLocale ? { locale: normalizedLocale } : {}),
+      ...(normalizedAppVersionCode !== undefined ? { appVersionCode: normalizedAppVersionCode } : {}),
     },
     create: {
       userId: req.authUser.id,
@@ -105,13 +110,15 @@ export const registerPushToken = async (req, res) => {
       platform,
       deviceId: resolvedDeviceId,
       locale: normalizedLocale || "ar",
+      ...(normalizedAppVersionCode !== undefined ? { appVersionCode: normalizedAppVersionCode } : {}),
     },
-    select: { id: true, platform: true, locale: true, updatedAt: true },
+    select: { id: true, platform: true, locale: true, appVersionCode: true, updatedAt: true },
   });
   return res.status(200).json({
     id: saved.id,
     platform: saved.platform,
     locale: saved.locale ?? "ar",
+    appVersionCode: saved.appVersionCode ?? null,
     registered: true,
     updatedAt: saved.updatedAt.toISOString(),
   });

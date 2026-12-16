@@ -781,17 +781,19 @@ model AssessmentAnswer {
 }
 
 model DevicePushToken {
-  id        String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
-  userId    String   @db.VarChar(24)
-  token     String   @unique @db.VarChar(512)
-  platform  String   @db.VarChar(16)
-  deviceId  String?  @db.VarChar(255)
-  locale    String   @default("ar") @db.VarChar(8)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  id             String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  userId         String   @db.VarChar(24)
+  token          String   @unique @db.VarChar(512)
+  platform       String   @db.VarChar(16)
+  deviceId       String?  @db.VarChar(255)
+  locale         String   @default("ar") @db.VarChar(8)
+  appVersionCode Int?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([platform, appVersionCode])
   @@map("device_push_tokens")
 }

@@ -36,6 +36,8 @@ const ARABIC_TITLES_BY_ENGLISH = new Map([
   ["Student account created", "إنشاء حساب طالب جديد"],
   ["Admin account created", "إنشاء حساب مشرف جديد"],
   ["Account status changed", "تغيير حالة حساب"],
+  ["New app update available", "يتوفر تحديث جديد للتطبيق"],
+  ["Required app update available", "يلزم تحديث تطبيق نولدج"],
 ]);
 
 const ARABIC_BODIES_BY_ENGLISH = new Map([
@@ -43,6 +45,8 @@ const ARABIC_BODIES_BY_ENGLISH = new Map([
   ["Your teacher application has been approved.", "تمت الموافقة على طلب انضمامك كمعلم."],
   ["Your teacher application has been rejected.", "تم رفض طلب انضمامك كمعلم."],
   ["Platform default", "النسبة الافتراضية للمنصة"],
+  ["A newer version of Noldg is available. Tap to update now.", "تتوفر نسخة أحدث من تطبيق نولدج. اضغط لتحديث التطبيق الآن."],
+  ["Please update Noldg now to continue safely.", "يرجى تحديث تطبيق نولدج الآن للاستمرار بأمان."],
 ]);
 
 const ARABIC_TITLES_BY_TYPE = new Map([
@@ -78,6 +82,7 @@ const ARABIC_TITLES_BY_TYPE = new Map([
   ["settings_updated", "تم تحديث إعدادات المنصة"],
   ["account_created", "إنشاء حساب جديد"],
   ["account_status_changed", "تغيير حالة حساب"],
+  ["app_update_available", "يتوفر تحديث جديد للتطبيق"],
 ]);
 
 const hasArabic = (text) => /[\u0600-\u06FF]/.test(text);
@@ -97,6 +102,16 @@ const translateBodyToArabic = (body) => {
   const payoutMatch = trimmed.match(/^Payout\s+(.+)$/);
   if (payoutMatch) {
     return `دفعة ${payoutMatch[1].replace(/\bEGP\b/g, "ج.م")}`;
+  }
+
+  const optionalUpdateMatch = trimmed.match(/^Update Noldg to (v?[0-9.]+) for the latest improvements\.$/);
+  if (optionalUpdateMatch) {
+    return `تتوفر نسخة أحدث من تطبيق نولدج (${optionalUpdateMatch[1]}). اضغط لتحديث التطبيق الآن.`;
+  }
+
+  const forcedUpdateMatch = trimmed.match(/^Please update Noldg to (v?[0-9.]+) now to continue safely\.$/);
+  if (forcedUpdateMatch) {
+    return `يرجى تحديث تطبيق نولدج إلى الإصدار (${forcedUpdateMatch[1]}) الآن للاستمرار بأمان.`;
   }
 
   const statusMatch = trimmed.match(/^(.+):\s*(active|suspended|pending_deletion|deleted)$/);

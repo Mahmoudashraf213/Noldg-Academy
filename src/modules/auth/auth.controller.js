@@ -14,6 +14,7 @@ import {
   isPlayReviewDemoPhone,
   normalizeDeviceClientType,
   parseCookies,
+  sanitizeNativeDeviceLabel,
   WEB_DEVICE_AUTO_SWITCH_ACTION,
 } from "../user/device.utils.js";
 import {
@@ -491,6 +492,7 @@ export const refreshSession = async (req, res, next) => {
   }
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) return next(new AppError(messages.auth.invalidToken, 401, "UNAUTHORIZED"));
   const tokenHash = hashRefreshToken(token);
+  const nativeLabel = isNative ? sanitizeNativeDeviceLabel(req.get?.("x-device-label")) : null;
   const result = await prisma.$transaction(async (transaction) => {
     await transaction.$queryRaw`SELECT "id" FROM "refresh_tokens" WHERE "tokenHash" = ${tokenHash} FOR UPDATE`;
     const saved = await transaction.refreshToken.findUnique({ where: { tokenHash } });
@@ -507,7 +509,7 @@ export const refreshSession = async (req, res, next) => {
     }
     const user = await transaction.user.findUnique({ where: { id: saved.userId } });
     if (!user || !user.isVerified || user.status !== userStatuses.ACTIVE || user.sessionVersion !== saved.sessionVersion || user.activeDeviceId !== saved.deviceId) return null;
-    const device = await transaction.device.findFirst({ where: { userId: user.id, deviceId: saved.deviceId, status: deviceStatuses.ACTIVE, revokedAt: null }, select: { id: true } });
+    const device = await transaction.device.findFirst({ where: { userId: user.id, deviceId: saved.deviceId, status: deviceStatuses.ACTIVE, revokedAt: null }, select: { id: true, label: true } });
     if (!device) return null;
     const accessToken = createToken(user, saved.deviceId);
     const payload = verifyToken(accessToken);
@@ -515,6 +517,15 @@ export const refreshSession = async (req, res, next) => {
     await transaction.refreshToken.update({ where: { id: saved.id }, data: { usedAt: now } });
     await transaction.refreshToken.create({ data: { tokenHash: hashRefreshToken(refreshToken), familyId: saved.familyId, userId: user.id, deviceId: saved.deviceId, sessionVersion: saved.sessionVersion, expiresAt: saved.expiresAt } });
     await transaction.user.update({ where: { id: user.id }, data: { activeSessionExpiresAt: payload.exp === undefined ? null : new Date(payload.exp * 1000) } });
+    if (typeof transaction.device.update === "function") {
+      await transaction.device.update({
+        where: { id: device.id },
+        data: {
+          lastSeenAt: now,
+          ...(nativeLabel && nativeLabel !== device.label ? { label: nativeLabel } : {}),
+        },
+      });
+    }
     return { accessToken, refreshToken, expiresInSeconds: payload.exp === undefined ? null : payload.exp - payload.iat };
   });
   if (!result || result.reused) {

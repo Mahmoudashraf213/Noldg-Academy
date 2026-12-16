@@ -56,3 +56,43 @@ test("cookie refresh rejects an untrusted origin before reading a session", asyn
     await assert.rejects(refreshSession(req, {}, (error) => { if (error) throw error; }), (error) => error.statusCode === 403);
   } finally { if (previous === undefined) delete process.env.CLIENT_ORIGIN; else process.env.CLIENT_ORIGIN = previous; }
 });
+
+test("native refresh upgrades device hardware label and lastSeenAt without requiring re-login", async () => {
+  const oldTransaction = prisma.$transaction;
+  const oldSecret = process.env.SECRET_KEY;
+  const first = randomBytes(32).toString("base64url");
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  const user = { id: "student", phone: "01012345678", isVerified: true, status: "active", sessionVersion: 1, activeDeviceId: "dev-hash" };
+  const tokens = [{ id: "one", tokenHash: hash(first), familyId: "family", userId: user.id, deviceId: "dev-hash", sessionVersion: 1, expiresAt: new Date(Date.now() + 600000), usedAt: null, revokedAt: null }];
+  const deviceRecord = { id: "dev-row-1", label: "Chrome on Android", lastSeenAt: null };
+  try {
+    process.env.SECRET_KEY = "refresh-session-test-secret-32-bytes";
+    prisma.$transaction = async (callback) => callback({
+      $queryRaw: async () => [],
+      refreshToken: {
+        findUnique: async ({ where }) => tokens.find((row) => row.tokenHash === where.tokenHash),
+        update: async ({ where, data }) => Object.assign(tokens.find((row) => row.id === where.id), data),
+        create: async ({ data }) => ({ id: "token-2", ...data }),
+      },
+      user: {
+        findUnique: async () => ({ ...user }),
+        update: async ({ data }) => Object.assign(user, data),
+      },
+      device: {
+        findFirst: async () => ({ id: deviceRecord.id, label: deviceRecord.label }),
+        update: async ({ data }) => Object.assign(deviceRecord, data),
+      },
+      playbackSession: { updateMany: async () => ({ count: 0 }) },
+    });
+    const headers = { "x-client": "native", "x-device-label": "OPPO CPH2525 (Android 14)" };
+    const req = { headers, body: { refreshToken: first }, get: (h) => headers[h.toLowerCase()] };
+    const res = { status() { return this; }, json(body) { return body; }, cookie() {}, clearCookie() {} };
+    const result = await refreshSession(req, res, (error) => { if (error) throw error; });
+    assert.ok(result.accessToken);
+    assert.equal(deviceRecord.label, "OPPO CPH2525 (Android 14)");
+    assert.ok(deviceRecord.lastSeenAt instanceof Date);
+  } finally {
+    prisma.$transaction = oldTransaction;
+    if (oldSecret === undefined) delete process.env.SECRET_KEY; else process.env.SECRET_KEY = oldSecret;
+  }
+});
