@@ -19,6 +19,8 @@ import {
   registerPushToken,
   unregisterPushToken,
 } from "../src/modules/notification/notification.controller.js";
+import { localizePushNotification } from "../src/modules/notification/push-i18n.js";
+import { getClientDeviceInfo, sanitizeNativeDeviceLabel } from "../src/modules/user/device.utils.js";
 
 test("video delivery utils enforce bounded short TTL, HLS vs file mode, forensic watermark, and no-store headers", () => {
   const prevTtl = process.env.VIDEO_URL_TTL_SECONDS;
@@ -197,6 +199,7 @@ test("push token controller registers and unregisters tokens for the authenticat
     assert.deepEqual(registered, {
       id: "row-1",
       platform: "android",
+      locale: "ar",
       registered: true,
       updatedAt: now.toISOString(),
     });
@@ -213,4 +216,58 @@ test("push token controller registers and unregisters tokens for the authenticat
     prisma.devicePushToken.upsert = originalUpsert;
     prisma.devicePushToken.deleteMany = originalDeleteMany;
   }
+});
+
+test("localizePushNotification translates external FCM copy for Arabic tokens and preserves English", () => {
+  const suspendedAr = localizePushNotification({
+    type: "account_status_changed",
+    title: "Account status changed",
+    body: "محمود أشرف: suspended",
+    locale: "ar",
+  });
+  assert.deepEqual(suspendedAr, { title: "تغيير حالة حساب", body: "محمود أشرف: موقوف" });
+
+  const orderAr = localizePushNotification({
+    type: "order_completed",
+    title: "Purchase approved",
+    body: "Order ORD-12: الفيزياء",
+    locale: "ar",
+  });
+  assert.deepEqual(orderAr, { title: "تم قبول طلب الشراء", body: "الطلب ORD-12: الفيزياء" });
+
+  const keptEn = localizePushNotification({
+    type: "account_status_changed",
+    title: "Account status changed",
+    body: "Ahmed: active",
+    locale: "en",
+  });
+  assert.deepEqual(keptEn, { title: "Account status changed", body: "Ahmed: active" });
+});
+
+test("getClientDeviceInfo trusts sanitized x-device-label for native clients only", () => {
+  assert.equal(sanitizeNativeDeviceLabel("OPPO CPH2525 (Android 14)\n<script>"), "OPPO CPH2525 (Android 14) script");
+  assert.equal(sanitizeNativeDeviceLabel("!"), null);
+
+  const makeReq = (headers) => ({
+    ip: "127.0.0.1",
+    headers,
+    get: (name) => headers[name.toLowerCase()],
+  });
+  const nativeInfo = getClientDeviceInfo(
+    makeReq({
+      "user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/120.0",
+      "x-client": "native",
+      "x-device-id": "ssaid:1234567890abcdef",
+      "x-device-label": "OPPO CPH2525 · Android 14",
+    }),
+  );
+  assert.equal(nativeInfo.label, "OPPO CPH2525 · Android 14");
+
+  const webInfo = getClientDeviceInfo(
+    makeReq({
+      "user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/120.0",
+      "x-device-label": "Spoofed Phone",
+    }),
+  );
+  assert.equal(webInfo.label, "Chrome on Android");
 });

@@ -784,6 +784,7 @@ model DevicePushToken {
   token     String   @unique @db.VarChar(512)
   platform  String   @db.VarChar(16)
   deviceId  String?  @db.VarChar(255)
+  locale    String   @default("ar") @db.VarChar(8)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 

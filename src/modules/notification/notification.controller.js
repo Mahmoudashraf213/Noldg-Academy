@@ -82,18 +82,36 @@ export const markAllNotificationsRead = async (req, res) => {
   });
 };
 
+const normalizePushLocale = (value) => {
+  if (value === "ar" || value === "en") return value;
+  return undefined;
+};
+
 export const registerPushToken = async (req, res) => {
-  const { token, platform, deviceId } = req.body;
+  const { token, platform, deviceId, locale } = req.body;
   const resolvedDeviceId = (deviceId && String(deviceId).trim()) || req.authUser.activeDeviceId || null;
+  const normalizedLocale = normalizePushLocale(locale);
   const saved = await prisma.devicePushToken.upsert({
     where: { token },
-    update: { userId: req.authUser.id, platform, deviceId: resolvedDeviceId },
-    create: { userId: req.authUser.id, token, platform, deviceId: resolvedDeviceId },
-    select: { id: true, platform: true, updatedAt: true },
+    update: {
+      userId: req.authUser.id,
+      platform,
+      deviceId: resolvedDeviceId,
+      ...(normalizedLocale ? { locale: normalizedLocale } : {}),
+    },
+    create: {
+      userId: req.authUser.id,
+      token,
+      platform,
+      deviceId: resolvedDeviceId,
+      locale: normalizedLocale || "ar",
+    },
+    select: { id: true, platform: true, locale: true, updatedAt: true },
   });
   return res.status(200).json({
     id: saved.id,
     platform: saved.platform,
+    locale: saved.locale ?? "ar",
     registered: true,
     updatedAt: saved.updatedAt.toISOString(),
   });

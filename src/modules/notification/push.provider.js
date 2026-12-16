@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { prisma } from "../../../db/index.js";
+import { localizePushNotification } from "./push-i18n.js";
 
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -141,7 +142,7 @@ export const sendPushToUsers = async (
 
   const tokens = await db.devicePushToken.findMany({
     where: { userId: { in: uniqueUserIds } },
-    select: { id: true, token: true },
+    select: { id: true, token: true, locale: true },
   });
   if (tokens.length === 0) {
     return { configured: true, sent: 0, failed: 0, pruned: 0 };
@@ -161,6 +162,7 @@ export const sendPushToUsers = async (
 
   for (const row of tokens) {
     try {
+      const localized = localizePushNotification({ type, title, body, locale: row.locale });
       const response = await fetchImpl(endpoint, {
         method: "POST",
         headers: {
@@ -170,7 +172,7 @@ export const sendPushToUsers = async (
         body: JSON.stringify({
           message: {
             token: row.token,
-            notification: { title: String(title || ""), body: String(body || "") },
+            notification: { title: localized.title, body: localized.body },
             data: dataPayload,
             android: {
               priority: "high",

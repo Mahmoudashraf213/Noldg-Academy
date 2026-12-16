@@ -57,14 +57,28 @@ const deviceCookieOptions = () => ({
   maxAge: DEVICE_COOKIE_LIFETIME_MS,
 });
 
+// Sanitize a native client's reported hardware model label (e.g. "OPPO CPH2525 · Android 14").
+export const sanitizeNativeDeviceLabel = (raw) => {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/[^A-Za-z0-9._+/()\- ·]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80)
+    .trim();
+  return cleaned.length >= 2 ? cleaned : null;
+};
+
 // Resolve a persistent server-hashed device ID (native x-device-id or httpOnly browser cookie),
 // falling back to IP+UA only for non-HTTP unit-test harnesses without request headers.
 export const getClientDeviceInfo = (req, res) => {
   const ipAddress = req.ip || req.socket?.remoteAddress || "unknown";
   const userAgent = req.get?.("user-agent") || "unknown";
-  const label = deriveDeviceLabel(userAgent);
+  const fallbackLabel = deriveDeviceLabel(userAgent);
 
   const isNative = req.get?.("x-client") === "native";
+  const label = (isNative && sanitizeNativeDeviceLabel(req.get?.("x-device-label"))) || fallbackLabel;
   const nativeDeviceId = isNative ? req.get?.("x-device-id")?.trim() : undefined;
   if (nativeDeviceId && nativeDeviceId.length <= 255) {
     const rawLegacyId = req.get?.("x-legacy-device-id")?.trim();
