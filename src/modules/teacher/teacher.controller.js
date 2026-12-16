@@ -98,6 +98,7 @@ const uploadTeacherImage = async (file) => {
   try {
     const uploadedImage = await cloudinary.uploader.upload(file.path, {
       folder: "noldg_academy/teachers",
+      timeout: 30000,
     });
 
     return {

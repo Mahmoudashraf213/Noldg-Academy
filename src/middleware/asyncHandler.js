@@ -11,13 +11,13 @@ export const asyncHandler = (fn) => {
         }
 
         if (err.code === 11000 || err.code === "P2002") {
-          const target = err.meta?.target;
+          const target = err.meta?.target ?? err.meta?.driverAdapterError?.cause?.constraint?.fields;
           if (Array.isArray(target) && target.includes("phone")) return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
           if (Array.isArray(target) && target.includes("email")) return next(new AppError(messages.user.emailTaken, 409, "EMAIL_TAKEN"));
-          return next(new AppError(messages.error.duplicateRecord, 409));
+          return next(new AppError(messages.error.duplicateRecord, 409, "DUPLICATE_RECORD"));
         }
 
-        if (err.code === "P2003") return next(new AppError(messages.error.relatedRecords, 409));
+        if (err.code === "P2003") return next(new AppError(messages.error.relatedRecords, 409, "RELATED_RECORDS"));
         if (["P2000", "P2006", "P2007", "P2020"].includes(err.code)) return next(new AppError(messages.error.invalidRequest, 400));
 
         if (err.name === "ValidationError") {

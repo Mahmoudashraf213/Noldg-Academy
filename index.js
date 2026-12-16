@@ -16,6 +16,9 @@ dotenv.config({ path: path.resolve("config/.env"), quiet: true });
 
 // Create the HTTP app and load its middleware and routes.
 const app = express();
+if (process.env.VERCEL || process.env.TRUST_PROXY === "true") {
+  app.set("trust proxy", 1);
+}
 const port = process.env.PORT || 3000;
 
 bootStrap(app, express);

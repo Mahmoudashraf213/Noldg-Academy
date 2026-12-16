@@ -42,7 +42,7 @@ WHERE s."name" IN (
 
 -- 4) Soft-deactivate any remaining referenced row so it never appears in public catalogs.
 UPDATE "subjects"
-SET "active" = false, "updatedAt" = NOW()
+SET "isActive" = false, "updatedAt" = NOW()
 WHERE "name" IN (
     'البرمجة والذكاء الاصطناعي',
     'المحاسبة',
