@@ -55,6 +55,7 @@ export const messages = {
         requestAlreadyDecided: "This device change request has already been decided",
         requestNotFound: "Device change request not found",
         revoked: "Device revoked successfully",
+        channelMismatch: "Select a registered device of the same type (app or browser) to replace",
     },
     database: {
         urlMissing: "DB_URL is not configured",

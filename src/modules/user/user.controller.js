@@ -10,7 +10,7 @@ import {
 import { Device, User, prisma } from "../../../db/index.js";
 import bcrypt from "bcrypt";
 import { Prisma } from "@prisma/client";
-import { deriveDeviceLabel, getMaxDevicesForStudent } from "./device.utils.js";
+import { formatRegisteredDevice, getMaxDevicesForStudent } from "./device.utils.js";
 import { normalizePhone } from "../../utils/phone.js";
 
 // Exclude secrets before returning account data from management routes.
@@ -35,13 +35,7 @@ export const getMyDevices = async (req, res) => {
     getMaxDevicesForStudent(),
   ]);
 
-  const items = devices.map((device) => ({
-    id: device.id,
-    label: device.label || deriveDeviceLabel(device.userAgent),
-    firstSeenAt: (device.createdAt || device.lastSeenAt || new Date()).toISOString(),
-    lastSeenAt: (device.lastSeenAt || device.createdAt || new Date()).toISOString(),
-    current: Boolean(req.authUser.activeDeviceId && device.deviceId === req.authUser.activeDeviceId && device.status === deviceStatuses.ACTIVE),
-  }));
+  const items = devices.map((device) => formatRegisteredDevice(device, req.authUser.activeDeviceId));
 
   return res.status(200).json({
     message: messages.user.fetchedSuccessfully,
@@ -266,13 +260,7 @@ export const getAdminStudentById = async (req, res, next) => {
     else if (group.status === orderStatuses.REJECTED) counts.rejected += count;
   }
 
-  const devices = student.devices.map((device) => ({
-    id: device.id,
-    label: device.label || deriveDeviceLabel(device.userAgent),
-    firstSeenAt: (device.createdAt || device.lastSeenAt || new Date()).toISOString(),
-    lastSeenAt: (device.lastSeenAt || device.createdAt || new Date()).toISOString(),
-    current: Boolean(student.activeDeviceId && device.deviceId === student.activeDeviceId && device.status === deviceStatuses.ACTIVE),
-  }));
+  const devices = student.devices.map((device) => formatRegisteredDevice(device, student.activeDeviceId));
 
   return res.status(200).json({
     id: student.id,

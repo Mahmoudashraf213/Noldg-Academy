@@ -187,6 +187,7 @@ model Device {
   userId     String    @db.VarChar(24)
   deviceId   String    @db.VarChar(255)
   label      String    @default("") @db.VarChar(255)
+  clientType String    @default("web") @db.VarChar(16)
   ipAddress  String    @db.VarChar(64)
   userAgent  String    @default("") @db.Text
   status     String    @default("active") @db.VarChar(32)
@@ -206,8 +207,9 @@ model Device {
 model DeviceChangeRequest {
   id                String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
   userId            String    @db.VarChar(24)
-  requestedDeviceId String    @db.VarChar(255)
-  newDeviceLabel    String    @default("") @db.VarChar(255)
+  requestedDeviceId   String    @db.VarChar(255)
+  requestedClientType String    @default("web") @db.VarChar(16)
+  newDeviceLabel      String    @default("") @db.VarChar(255)
   ipAddress         String    @default("") @db.VarChar(64)
   userAgent         String    @default("") @db.Text
   reason            String    @default("") @db.VarChar(1000)

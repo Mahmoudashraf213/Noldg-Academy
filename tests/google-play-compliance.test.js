@@ -341,7 +341,7 @@ test("native Android blocked-device login returns deviceChangeToken in error det
         $queryRaw: async () => [{ id: studentUser.id }],
         user: { findUnique: async () => studentUser },
         device: {
-          findMany: async () => [{ id: "dev-1", deviceId: "existing-device-hash", lastSeenAt: new Date(), createdAt: new Date() }],
+          findMany: async () => [{ id: "dev-1", deviceId: "existing-device-hash", clientType: "native", lastSeenAt: new Date(), createdAt: new Date() }],
         },
         platformSettings: { findUnique: async () => ({ maxDevicesPerStudent: 1 }) },
       });
@@ -496,7 +496,7 @@ test("native SSAID upgrade migrates matching legacy device row in-place and retu
           update: async () => ({}),
         },
         device: {
-          findMany: async () => [{ id: "dev-legacy-row", deviceId: legacyHash, lastSeenAt: new Date(), createdAt: new Date() }],
+          findMany: async () => [{ id: "dev-legacy-row", deviceId: legacyHash, clientType: "native", lastSeenAt: new Date(), createdAt: new Date() }],
           update: async ({ where, data }) => {
             migratedRecord = { id: where.id, deviceId: data.deviceId };
             return migratedRecord;

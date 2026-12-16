@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from "crypto";
 import { prisma } from "../../../db/index.js";
+import { deviceStatuses } from "../../utils/constant/enum.js";
 import { normalizePhone } from "../../utils/phone.js";
 
 const DEVICE_COOKIE_NAME = "noldgDevice";
@@ -114,6 +115,23 @@ export const getClientDeviceInfo = (req, res) => {
   const deviceId = createHash("sha256").update(`${ipAddress}|${userAgent}`).digest("hex");
   return { deviceId, ipAddress, userAgent, label, clientType: isNative ? "native" : "web" };
 };
+
+export const normalizeDeviceClientType = (value) => (value === "native" ? "native" : "web");
+
+// Format a registered device record consistently across student and admin endpoints.
+export const formatRegisteredDevice = (device, activeDeviceId) => ({
+  id: device.id,
+  label: device.label || deriveDeviceLabel(device.userAgent),
+  clientType: normalizeDeviceClientType(device.clientType),
+  firstSeenAt: (device.createdAt || device.lastSeenAt || new Date()).toISOString(),
+  lastSeenAt: (device.lastSeenAt || device.createdAt || new Date()).toISOString(),
+  current: Boolean(
+    activeDeviceId &&
+      device.deviceId === activeDeviceId &&
+      device.status === deviceStatuses.ACTIVE &&
+      !device.revokedAt
+  ),
+});
 
 export const WEB_DEVICE_AUTO_SWITCH_ACTION = "student_device_auto_switched";
 

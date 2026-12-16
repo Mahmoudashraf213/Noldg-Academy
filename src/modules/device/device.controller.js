@@ -4,16 +4,15 @@ import { messages } from "../../utils/constant/messages.js";
 import { verifyToken } from "../../utils/token.js";
 import { isAuthenticated } from "../../middleware/authentication.js";
 import { deviceChangeRequestStatuses, deviceStatuses, roles, userStatuses } from "../../utils/constant/enum.js";
-import { deriveDeviceLabel, getClientDeviceInfo, getMaxDevicesForStudent, parseCookies } from "../user/device.utils.js";
+import {
+  deriveDeviceLabel,
+  formatRegisteredDevice,
+  getClientDeviceInfo,
+  getMaxDevicesForStudent,
+  normalizeDeviceClientType,
+  parseCookies,
+} from "../user/device.utils.js";
 import { fanoutNotification, notificationManagers } from "../notification/notification.utils.js";
-
-const formatRegisteredDevice = (device, activeDeviceId) => ({
-  id: device.id,
-  label: device.label || deriveDeviceLabel(device.userAgent),
-  firstSeenAt: (device.createdAt || device.lastSeenAt || new Date()).toISOString(),
-  lastSeenAt: (device.lastSeenAt || device.createdAt || new Date()).toISOString(),
-  current: Boolean(activeDeviceId && device.deviceId === activeDeviceId && device.status === deviceStatuses.ACTIVE && !device.revokedAt),
-});
 
 const formatStudentRequest = (record) => ({
   id: record.id,
@@ -21,6 +20,7 @@ const formatStudentRequest = (record) => ({
   reason: record.reason || undefined,
   rejectionReason: record.rejectionReason ?? null,
   newDeviceLabel: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
+  requestedClientType: normalizeDeviceClientType(record.requestedClientType),
   requestedAt: record.createdAt.toISOString(),
   decidedAt: record.decidedAt ? record.decidedAt.toISOString() : null,
 });
@@ -31,6 +31,7 @@ const formatAdminRequest = (record) => ({
   reason: record.reason || "",
   rejectionReason: record.rejectionReason ?? null,
   newDeviceLabel: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
+  requestedClientType: normalizeDeviceClientType(record.requestedClientType),
   requestedAt: record.createdAt.toISOString(),
   decidedAt: record.decidedAt ? record.decidedAt.toISOString() : null,
   replacedDeviceId: record.replacedDeviceId ?? null,
@@ -56,6 +57,7 @@ export const authenticateDeviceChange = async (req, res, next) => {
         role: req.authUser.roles,
         name: req.authUser.name,
         deviceId: info.deviceId,
+        clientType: normalizeDeviceClientType(info.clientType),
         label: info.label,
         ipAddress: info.ipAddress,
         userAgent: info.userAgent,
@@ -84,6 +86,7 @@ export const authenticateDeviceChange = async (req, res, next) => {
     role: user.roles,
     name: user.name,
     deviceId: payload.deviceId,
+    clientType: normalizeDeviceClientType(payload.clientType),
     label: payload.label || deriveDeviceLabel(payload.userAgent),
     ipAddress: payload.ipAddress || "unknown",
     userAgent: payload.userAgent || "unknown",
@@ -133,6 +136,7 @@ export const createDeviceChangeRequest = async (req, res, next) => {
       data: {
         userId: actor.userId,
         requestedDeviceId: actor.deviceId,
+        requestedClientType: normalizeDeviceClientType(actor.clientType),
         newDeviceLabel: actor.label,
         ipAddress: actor.ipAddress,
         userAgent: actor.userAgent,
@@ -251,6 +255,26 @@ export const approveDeviceChangeRequest = async (req, res, next) => {
     });
     if (!oldDevice) throw new AppError(messages.device.notExist, 404, "DEVICE_NOT_FOUND");
 
+    const targetClientType = normalizeDeviceClientType(record.requestedClientType);
+    const shouldPreRegister = Boolean(record.requestedDeviceId && record.requestedDeviceId !== oldDevice.deviceId);
+    if (shouldPreRegister && typeof transaction.device?.count === "function") {
+      const [maxDevices, otherSameChannelCount] = await Promise.all([
+        getMaxDevicesForStudent(transaction),
+        transaction.device.count({
+          where: {
+            userId: record.userId,
+            revokedAt: null,
+            clientType: targetClientType,
+            id: { not: oldDevice.id },
+            deviceId: { not: record.requestedDeviceId },
+          },
+        }),
+      ]);
+      if (otherSameChannelCount >= maxDevices) {
+        throw new AppError(messages.device.channelMismatch, 409, "DEVICE_CHANNEL_MISMATCH");
+      }
+    }
+
     const now = new Date();
     await transaction.device.update({
       where: { id: oldDevice.id },
@@ -270,10 +294,11 @@ export const approveDeviceChangeRequest = async (req, res, next) => {
     // Pre-register the requesting device only when it differs from the revoked device.
     // When a student requested a reset from their currently signed-in device (Devices tab),
     // leave the slot open so their next login on the replacement device registers cleanly.
-    if (record.requestedDeviceId && record.requestedDeviceId !== oldDevice.deviceId) {
+    if (shouldPreRegister) {
       await transaction.device.upsert({
         where: { userId_deviceId: { userId: record.userId, deviceId: record.requestedDeviceId } },
         update: {
+          clientType: targetClientType,
           label: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
           ipAddress: record.ipAddress || "unknown",
           userAgent: record.userAgent || "unknown",
@@ -284,6 +309,7 @@ export const approveDeviceChangeRequest = async (req, res, next) => {
         create: {
           userId: record.userId,
           deviceId: record.requestedDeviceId,
+          clientType: targetClientType,
           label: record.newDeviceLabel || deriveDeviceLabel(record.userAgent),
           ipAddress: record.ipAddress || "unknown",
           userAgent: record.userAgent || "unknown",

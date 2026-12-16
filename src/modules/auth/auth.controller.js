@@ -12,6 +12,7 @@ import {
   getMaxDevicesForStudent,
   getWebAutoSwitchPolicy,
   isPlayReviewDemoPhone,
+  normalizeDeviceClientType,
   parseCookies,
   WEB_DEVICE_AUTO_SWITCH_ACTION,
 } from "../user/device.utils.js";
@@ -98,6 +99,7 @@ const createDeviceChangeToken = (user, deviceInfo) =>
     payload: {
       _id: user.id,
       deviceId: deviceInfo.deviceId,
+      clientType: normalizeDeviceClientType(deviceInfo.clientType),
       label: deviceInfo.label,
       ipAddress: deviceInfo.ipAddress,
       userAgent: deviceInfo.userAgent,
@@ -202,10 +204,14 @@ const tryAutoSwitchWebStudentDevice = async ({
   maxDevices,
   now,
 }) => {
-  if (deviceInfo.clientType !== "web") return false;
+  if (normalizeDeviceClientType(deviceInfo.clientType) !== "web") return false;
   if (typeof transaction.auditLog?.count !== "function" || typeof transaction.auditLog?.create !== "function") {
     return false;
   }
+  // Never revoke a registered native mobile app device during a web browser auto-switch.
+  const webDevices = registeredDevices.filter((item) => normalizeDeviceClientType(item.clientType) === "web");
+  if (webDevices.length === 0) return false;
+
   const { maxAutoSwitches, windowDays } = getWebAutoSwitchPolicy();
   if (maxAutoSwitches <= 0) return false;
 
@@ -219,18 +225,12 @@ const tryAutoSwitchWebStudentDevice = async ({
   });
   if (recentSwitches >= maxAutoSwitches) return false;
 
-  const revokeCount = Math.max(1, registeredDevices.length - maxDevices + 1);
-  const replacedDeviceIds = registeredDevices.slice(0, revokeCount).map((item) => item.deviceId);
+  const revokeCount = Math.max(1, webDevices.length - maxDevices + 1);
+  const replacedDeviceIds = webDevices.slice(0, revokeCount).map((item) => item.deviceId);
   await transaction.device.updateMany({
-    where: { userId, deviceId: { in: replacedDeviceIds }, revokedAt: null },
+    where: { userId, deviceId: { in: replacedDeviceIds }, clientType: "web", revokedAt: null },
     data: { status: deviceStatuses.INACTIVE, revokedAt: now },
   });
-  if (typeof transaction.playbackSession?.updateMany === "function") {
-    await transaction.playbackSession.updateMany({
-      where: { studentId: userId, status: "active" },
-      data: { status: "closed", closedAt: now },
-    });
-  }
   await transaction.auditLog.create({
     data: {
       actorId: userId,
@@ -238,6 +238,7 @@ const tryAutoSwitchWebStudentDevice = async ({
       entityType: "device",
       entityId: deviceInfo.deviceId,
       details: {
+        clientType: "web",
         replacedDeviceIds,
         newDeviceLabel: deviceInfo.label,
         switchesUsedInWindow: recentSwitches + 1,
@@ -295,6 +296,7 @@ export const login = async (req, res, next) => {
 
   const deviceInfo = getClientDeviceInfo(req, res);
   const { deviceId, ipAddress, userAgent, label } = deviceInfo;
+  const currentClientType = normalizeDeviceClientType(deviceInfo.clientType);
 
   const session = await prisma.$transaction(async (transaction) => {
     // Serialize logins so only the latest session remains valid and device limits are atomic.
@@ -326,7 +328,7 @@ export const login = async (req, res, next) => {
       const [registeredDevices, maxDevices] = await Promise.all([
         transaction.device.findMany({
           where: { userId: user.id, revokedAt: null },
-          select: { id: true, deviceId: true, lastSeenAt: true, createdAt: true },
+          select: { id: true, deviceId: true, clientType: true, lastSeenAt: true, createdAt: true },
           orderBy: [{ lastSeenAt: "asc" }, { createdAt: "asc" }],
         }),
         getMaxDevicesForStudent(transaction),
@@ -334,7 +336,7 @@ export const login = async (req, res, next) => {
       let isKnownDevice = registeredDevices.some((item) => item.deviceId === deviceId);
       if (
         !isKnownDevice &&
-        deviceInfo.clientType === "native" &&
+        currentClientType === "native" &&
         deviceInfo.legacyDeviceId &&
         typeof transaction.device?.update === "function"
       ) {
@@ -343,17 +345,22 @@ export const login = async (req, res, next) => {
           // Seamlessly upgrade an already-registered legacy random UUID row to the durable native SSAID.
           await transaction.device.update({
             where: { id: legacyMatch.id },
-            data: { deviceId, label, ipAddress, userAgent, lastSeenAt: now },
+            data: { deviceId, clientType: "native", label, ipAddress, userAgent, lastSeenAt: now },
           });
           isKnownDevice = true;
         }
       }
-      if (!isKnownDevice && registeredDevices.length >= maxDevices) {
+      // Enforce the student device limit per channel (Model B: e.g. 1 native app + 1 web browser)
+      // while single-session eviction below guarantees only one active session at a time.
+      const channelDevices = registeredDevices.filter(
+        (item) => normalizeDeviceClientType(item.clientType) === currentClientType
+      );
+      if (!isKnownDevice && channelDevices.length >= maxDevices) {
         const autoSwitched = await tryAutoSwitchWebStudentDevice({
           transaction,
           userId: user.id,
           deviceInfo,
-          registeredDevices,
+          registeredDevices: channelDevices,
           maxDevices,
           now,
         });
@@ -386,12 +393,23 @@ export const login = async (req, res, next) => {
         where: { userId: user.id, revokedAt: null },
         data: { revokedAt: now },
       }),
+      ...(currentUser.activeDeviceId &&
+      currentUser.activeDeviceId !== deviceId &&
+      typeof transaction.playbackSession?.updateMany === "function"
+        ? [
+            transaction.playbackSession.updateMany({
+              where: { studentId: user.id, status: "active" },
+              data: { status: "closed", closedAt: now },
+            }),
+          ]
+        : []),
     ]);
 
     await Promise.all([
       transaction.device.upsert({
         where: { userId_deviceId: { userId: user.id, deviceId } },
         update: {
+          clientType: currentClientType,
           label,
           ipAddress,
           userAgent,
@@ -402,6 +420,7 @@ export const login = async (req, res, next) => {
         create: {
           userId: user.id,
           deviceId,
+          clientType: currentClientType,
           label,
           ipAddress,
           userAgent,
@@ -435,7 +454,7 @@ export const login = async (req, res, next) => {
         messages.auth.deviceLimitReached,
         403,
         "DEVICE_NOT_REGISTERED",
-        isNative ? { deviceChangeToken } : undefined
+        isNative ? { deviceChangeToken, clientType: currentClientType } : { clientType: currentClientType }
       )
     );
   }
