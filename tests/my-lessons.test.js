@@ -11,9 +11,18 @@ test("student lessons are scoped and never expose media identifiers", async () =
     course: { teacherId: "teacher", subject: { id: "subject", name: "Subject" } }, assessments: [{ id: "quiz" }] };
   try {
     prisma.user.findUnique = async () => ({ trackId: "track" });
-    prisma.lesson.findMany = async ({ where }) => { assert.equal(where.course.is.trackId, "track"); assert.equal(where.OR[1].product.is.accesses.some.studentId, "student"); return [lesson]; };
+    prisma.lesson.findMany = async ({ where, orderBy }) => {
+      assert.equal(where.course.is.trackId, "track");
+      assert.deepEqual(where.OR[0], { isFree: true, progress: { some: { studentId: "student" } } });
+      assert.equal(where.OR[1].product.is.accesses.some.studentId, "student");
+      assert.deepEqual(orderBy, [{ courseId: "asc" }, { availableUntil: "asc" }]);
+      return [lesson];
+    };
     prisma.lesson.count = async () => 1;
-    prisma.lesson.findFirst = async () => lesson;
+    prisma.lesson.findFirst = async ({ where }) => {
+      assert.deepEqual(where.OR[0], { isFree: true });
+      return lesson;
+    };
     const res = { status() { return this; }, json(body) { return body; } };
     const req = { authUser: { id: "student" }, validatedQuery: { page: 1, pageSize: 20, sort: "availableUntil" }, validatedParams: { lessonId: "lesson" } };
     const list = await getMyLessons(req, res, (error) => { if (error) throw error; });

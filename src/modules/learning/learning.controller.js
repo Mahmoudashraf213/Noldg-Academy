@@ -21,11 +21,11 @@ import {
   playbackLeaseMs,
 } from "./learning.utils.js";
 
-const studentLessonWhere = (studentId, trackId) => ({
+const studentLessonWhere = (studentId, trackId, { requireStartedFree = false } = {}) => ({
   status: lessonStatuses.PUBLISHED,
   course: { is: { trackId } },
   OR: [
-    { isFree: true },
+    requireStartedFree ? { isFree: true, progress: { some: { studentId } } } : { isFree: true },
     { product: { is: { accesses: { some: { studentId } } } } },
     { productLinks: { some: { product: { is: { type: productTypes.PACKAGE, accesses: { some: { studentId } } } } } } },
   ],
@@ -113,7 +113,7 @@ export const getMyLessons = async (req, res, next) => {
   if (!student?.trackId) return next(new AppError(messages.academic.studentTrackRequired, 400, "TRACK_REQUIRED"));
   const { page, pageSize, availability, teacherId, courseId, q, sort } = req.validatedQuery;
   const now = new Date();
-  const where = { ...studentLessonWhere(req.authUser.id, student.trackId),
+  const where = { ...studentLessonWhere(req.authUser.id, student.trackId, { requireStartedFree: true }),
     ...(courseId && { courseId }),
     ...(teacherId && { course: { is: { trackId: student.trackId, teacherId } } }),
     ...(q && { title: { contains: q, mode: "insensitive" } }),
@@ -122,7 +122,13 @@ export const getMyLessons = async (req, res, next) => {
     ...(availability === "ended" && { availableUntil: { lte: now } }),
   };
   const [lessons, total] = await Promise.all([
-    Lesson.findMany({ where, select: studentLessonSelect(req.authUser.id), orderBy: { availableUntil: sort.startsWith("-") ? "desc" : "asc" }, skip: (page - 1) * pageSize, take: pageSize }),
+    Lesson.findMany({
+      where,
+      select: studentLessonSelect(req.authUser.id),
+      orderBy: [{ courseId: "asc" }, { availableUntil: sort.startsWith("-") ? "desc" : "asc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
     Lesson.count({ where }),
   ]);
   return res.status(200).json({ items: lessons.map((lesson) => formatStudentLesson(lesson, now)), page, pageSize, total, serverNow: now });
