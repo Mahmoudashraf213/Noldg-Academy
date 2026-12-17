@@ -5,7 +5,7 @@ import { messages } from "../../utils/constant/messages.js";
 const BUNNY_API_BASE = "https://video.bunnycdn.com";
 export const BUNNY_TUS_ENDPOINT = "https://video.bunnycdn.com/tusupload";
 export const BUNNY_MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
-export const BUNNY_TUS_CHUNK_BYTES = 5 * 1024 * 1024; // 5 MB
+export const BUNNY_TUS_CHUNK_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const getBunnyConfig = () => {
   const libraryId = (process.env.BUNNY_STREAM_LIBRARY_ID || "").trim();

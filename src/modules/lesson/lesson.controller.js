@@ -155,8 +155,9 @@ const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date()) 
     lesson.availableUntil && ownedIds.has(lesson.id)
       ? new Date(lesson.availableUntil).toISOString()
       : undefined;
+  const { videoArchive: _rawVideoArchive, ...restLesson } = lesson;
   return {
-    ...lesson,
+    ...restLesson,
     attachments,
     chapters,
     videoState: resolveTeacherVideoState(lesson.video, lesson.videoArchive),

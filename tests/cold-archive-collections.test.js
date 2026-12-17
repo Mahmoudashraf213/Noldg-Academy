@@ -27,6 +27,7 @@ const {
 
 const {
   downloadLessonVideoArchive,
+  getTeacherLessonById,
   restoreLessonVideoArchive,
 } = await import("../src/modules/lesson/lesson.controller.js");
 
@@ -441,6 +442,23 @@ test("restoreLessonVideoArchive and downloadLessonVideoArchive handle server-to-
         );
         assert.equal(conflictErr?.statusCode, 409);
         assert.equal(conflictErr?.code, "VIDEO_ALREADY_ACTIVE");
+
+        // 5. Regression: unarchived Prisma lesson with videoArchive: null must omit videoArchive from JSON response
+        Lesson.findUnique = async () => ({
+          ...archivedLesson,
+          video: { provider: "bunny", publicId: "live-1", status: "ready", duration: 120 },
+          videoArchive: null,
+        });
+        const teacherRes = createMockRes();
+        let teacherErr = null;
+        await getTeacherLessonById(
+          { authUser: { id: "teacher-1", role: "teacher" }, validatedParams: { lessonId: "lesson-arch-1" } },
+          teacherRes,
+          (err) => { teacherErr = err; }
+        );
+        assert.equal(teacherErr, null);
+        assert.equal(teacherRes.statusCode, 200);
+        assert.equal(Object.prototype.hasOwnProperty.call(teacherRes.body.data, "videoArchive"), false);
       } finally {
         TeacherProfile.findFirst = origTeacherProfile;
         Course.findFirst = origCourseFindFirst;
