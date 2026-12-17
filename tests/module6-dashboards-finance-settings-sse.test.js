@@ -259,6 +259,70 @@ test("student dashboard never exposes missed lessons and respects resultsVisible
   }
 });
 
+test("student dashboard myTeachers includes teachers whose free lesson was started and omits unstarted ones", async () => {
+  const saved = {
+    userFindUnique: prisma.user.findUnique,
+    settingsFindUnique: prisma.platformSettings.findUnique,
+    accessFindMany: prisma.productAccess.findMany,
+    orderFindMany: prisma.order.findMany,
+    progressFindMany: prisma.lessonProgress.findMany,
+    attemptFindMany: prisma.assessmentAttempt.findMany,
+    lessonFindMany: prisma.lesson.findMany,
+    assessmentFindMany: prisma.assessment.findMany,
+  };
+  try {
+    const now = Date.now();
+    prisma.user.findUnique = async () => ({ id: "stu1", name: "Omar", trackId: "tr1", track: { id: "tr1", name: "Sec 1" } });
+    prisma.platformSettings.findUnique = async () => ({ quizUnlockWatchPercentage: 75 });
+    prisma.productAccess.findMany = async () => [];
+    prisma.order.findMany = async () => [];
+    prisma.lessonProgress.findMany = async () => [
+      { lessonId: "lsn-started", watchedSeconds: 30, durationSeconds: 100, updatedAt: new Date(now - 1000) },
+    ];
+    prisma.assessmentAttempt.findMany = async () => [];
+    prisma.assessment.findMany = async () => [];
+    prisma.lesson.findMany = async () => [
+      {
+        id: "lsn-started",
+        courseId: "c1",
+        title: "Free 1",
+        isFree: true,
+        requiredWatchPercentage: 75,
+        availableFrom: new Date(now - 3600_000),
+        availableUntil: new Date(now + 3600_000),
+        video: null,
+        course: { id: "c1", teacherId: "t-started", teacher: { id: "t-started", name: "Mr. A", teacherProfile: null } },
+      },
+      {
+        id: "lsn-unstarted",
+        courseId: "c2",
+        title: "Free 2",
+        isFree: true,
+        requiredWatchPercentage: 75,
+        availableFrom: new Date(now - 3600_000),
+        availableUntil: new Date(now + 3600_000),
+        video: null,
+        course: { id: "c2", teacherId: "t-unstarted", teacher: { id: "t-unstarted", name: "Mr. B", teacherProfile: null } },
+      },
+    ];
+    const res = mockRes();
+    const payload = await getStudentDashboard({ authUser: { id: "stu1", name: "Omar" } }, res);
+    assert.deepEqual(
+      payload.myTeachers.map((t) => t.id),
+      ["t-started"]
+    );
+  } finally {
+    prisma.user.findUnique = saved.userFindUnique;
+    prisma.platformSettings.findUnique = saved.settingsFindUnique;
+    prisma.productAccess.findMany = saved.accessFindMany;
+    prisma.order.findMany = saved.orderFindMany;
+    prisma.lessonProgress.findMany = saved.progressFindMany;
+    prisma.assessmentAttempt.findMany = saved.attemptFindMany;
+    prisma.lesson.findMany = saved.lessonFindMany;
+    prisma.assessment.findMany = saved.assessmentFindMany;
+  }
+});
+
 test("teacher dashboard hides ratingAverage below 3 ratings and strips PII from latestSales", async () => {
   const saved = {
     profileFindUnique: prisma.teacherProfile.findUnique,

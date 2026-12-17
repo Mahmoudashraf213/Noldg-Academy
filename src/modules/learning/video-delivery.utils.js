@@ -1,9 +1,10 @@
 import cloudinary from "../../utils/cloud.js";
-import { signBunnyHlsUrl } from "../lesson/bunny.provider.js";
+import { getBunnyConfig, signBunnyHlsUrl, signBunnyThumbnailUrl } from "../lesson/bunny.provider.js";
 
 const DEFAULT_VIDEO_URL_TTL_SECONDS = 5 * 60;
 const MIN_VIDEO_URL_TTL_SECONDS = 60;
 const MAX_VIDEO_URL_TTL_SECONDS = 15 * 60;
+const THUMBNAIL_URL_TTL_SECONDS = 15 * 60;
 
 export const getVideoUrlTtlSeconds = () => {
   const raw = Number(process.env.VIDEO_URL_TTL_SECONDS);
@@ -54,6 +55,24 @@ export const createProtectedVideoSource = (video, availableUntil) => {
     attachment: false,
   });
   return { method: "file", url, expiresAt };
+};
+
+// Build a short-lived file-scoped thumbnail URL (cannot be reused to access playlist.m3u8).
+export const createProtectedThumbnailUrl = (video, availableUntil) => {
+  if (video?.provider !== "bunny" || !video?.publicId || video?.status !== "ready") return undefined;
+  const cfg = getBunnyConfig();
+  if (!cfg.cdnHostname || !cfg.tokenKey) return undefined;
+  const nowMs = Date.now();
+  const defaultExpiryMs = nowMs + THUMBNAIL_URL_TTL_SECONDS * 1000;
+  const untilMs = availableUntil instanceof Date ? availableUntil.getTime() : Number.NaN;
+  const cappedMs = Number.isFinite(untilMs) ? Math.min(untilMs, defaultExpiryMs) : defaultExpiryMs;
+  if (cappedMs <= nowMs) return undefined;
+  return signBunnyThumbnailUrl({
+    videoGuid: video.publicId,
+    expiresAtUnix: Math.floor(cappedMs / 1000),
+    cdnHostname: cfg.cdnHostname,
+    tokenKey: cfg.tokenKey,
+  });
 };
 
 export const formatForensicWatermark = (authUser, sessionId) => {

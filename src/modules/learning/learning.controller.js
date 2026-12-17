@@ -5,6 +5,7 @@ import { attachmentId } from "../lesson/lesson.utils.js";
 import { normalizeLessonChapters } from "../lesson/lesson.controller.js";
 import {
   applyNoStoreHeaders,
+  createProtectedThumbnailUrl,
   createProtectedVideoSource,
   formatForensicWatermark,
 } from "./video-delivery.utils.js";
@@ -140,7 +141,12 @@ export const getMyLesson = async (req, res, next) => {
   const lesson = await Lesson.findFirst({ where: { ...studentLessonWhere(req.authUser.id, student.trackId), id: req.validatedParams.lessonId }, select: studentLessonSelect(req.authUser.id) });
   if (!lesson) return next(new AppError(messages.lesson.notFound, 404));
   const now = new Date();
-  return res.status(200).json({ ...formatStudentLesson(lesson, now), serverNow: now });
+  const thumbnailUrl = createProtectedThumbnailUrl(lesson.video, lesson.availableUntil);
+  return res.status(200).json({
+    ...formatStudentLesson(lesson, now),
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    serverNow: now,
+  });
 };
 
 // Start only an eligible video before replacing the student's previous session.

@@ -74,13 +74,14 @@ export const signBunnyAssetUrl = ({
   expiresAtUnix,
   cdnHostname = getBunnyConfig().cdnHostname,
   tokenKey = getBunnyConfig().tokenKey,
+  scopeToAsset = false,
 }) => {
   if (!videoGuid || !cdnHostname || !tokenKey) {
     throw new AppError(messages.learning.videoUnavailable, 503, "VIDEO_UNAVAILABLE");
   }
   const cleanGuid = String(videoGuid).replace(/^\/+|\/+$/g, "");
   const cleanAsset = String(assetPath || "playlist.m3u8").replace(/^\/+/, "");
-  const tokenPath = `/${cleanGuid}/`;
+  const tokenPath = scopeToAsset ? `/${cleanGuid}/${cleanAsset}` : `/${cleanGuid}/`;
   const expires = String(Math.floor(expiresAtUnix));
   const signingData = `token_path=${tokenPath}`;
 
@@ -102,6 +103,13 @@ export const signBunnyAssetUrl = ({
 
 export const signBunnyHlsUrl = (options) =>
   signBunnyAssetUrl({ ...options, assetPath: "playlist.m3u8" });
+
+export const signBunnyThumbnailUrl = (options) =>
+  signBunnyAssetUrl({
+    ...options,
+    assetPath: options.thumbnailFileName || "thumbnail.jpg",
+    scopeToAsset: true,
+  });
 
 const safeStringEqual = (a, b) => {
   if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;

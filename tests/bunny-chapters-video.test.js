@@ -10,12 +10,13 @@ import {
   generateBunnyTusSignature,
   isBunnyVideoEnabled,
   signBunnyHlsUrl,
+  signBunnyThumbnailUrl,
 } from "../src/modules/lesson/bunny.provider.js";
 import { createLessonUploadTicket, resolveLessonUpload } from "../src/modules/lesson/lesson-upload.utils.js";
 import { createLessonSchema } from "../src/modules/lesson/lesson.validation.js";
 import { handleBunnyWebhook, normalizeLessonChapters } from "../src/modules/lesson/lesson.controller.js";
 import { deleteLessonAsset } from "../src/modules/lesson/lesson.utils.js";
-import { createProtectedVideoSource } from "../src/modules/learning/video-delivery.utils.js";
+import { createProtectedThumbnailUrl, createProtectedVideoSource } from "../src/modules/learning/video-delivery.utils.js";
 import { refreshPlaybackSource } from "../src/modules/learning/learning.controller.js";
 
 const ENV_KEYS = [
@@ -142,6 +143,35 @@ test("Bunny provider auto-activates when all 4 keys are present and issues signe
     });
   } finally {
     __setBunnyFetchForTest(null);
+    restoreEnv(snap);
+  }
+});
+
+test("signBunnyThumbnailUrl scopes token_path strictly to the thumbnail file and skips non-ready/expired/non-bunny videos", () => {
+  const snap = saveEnv();
+  try {
+    process.env.BUNNY_STREAM_CDN_HOSTNAME = "vz-demo.b-cdn.net";
+    process.env.BUNNY_STREAM_TOKEN_KEY = "super-token-key";
+    const guid = "abcd-1234";
+    const expiresAtUnix = 1800000000;
+    const thumbUrl = signBunnyThumbnailUrl({ videoGuid: guid, expiresAtUnix });
+    const hlsUrl = signBunnyHlsUrl({ videoGuid: guid, expiresAtUnix });
+    assert.ok(thumbUrl.includes(`token_path=${encodeURIComponent(`/${guid}/thumbnail.jpg`)}`));
+    assert.ok(thumbUrl.endsWith(`/${guid}/thumbnail.jpg`));
+    assert.notEqual(thumbUrl.split("&")[0], hlsUrl.split("&")[0]);
+
+    const future = new Date(Date.now() + 3600_000);
+    const past = new Date(Date.now() - 60_000);
+    assert.ok(
+      createProtectedThumbnailUrl({ provider: "bunny", publicId: guid, status: "ready" }, future)?.endsWith(
+        `/${guid}/thumbnail.jpg`
+      )
+    );
+    assert.equal(createProtectedThumbnailUrl({ provider: "bunny", publicId: guid, status: "processing" }, future), undefined);
+    assert.equal(createProtectedThumbnailUrl({ provider: "bunny", publicId: guid, status: "ready" }, past), undefined);
+    assert.equal(createProtectedThumbnailUrl({ provider: "cloudinary", publicId: "c", status: "ready" }, future), undefined);
+    assert.equal(createProtectedThumbnailUrl(null, future), undefined);
+  } finally {
     restoreEnv(snap);
   }
 });

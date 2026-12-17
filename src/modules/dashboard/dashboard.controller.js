@@ -14,6 +14,7 @@ import {
 } from "../../utils/constant/enum.js";
 import { resolvePeriodStartUtc } from "../../utils/cairo-date.js";
 import { isResultsVisibleForAttempt } from "../assessment/assessment.utils.js";
+import { createProtectedThumbnailUrl } from "../learning/video-delivery.utils.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -198,7 +199,7 @@ export const getStudentDashboard = async (req, res) => {
             select: {
               id: true,
               teacherId: true,
-              teacher: { select: { id: true, name: true } },
+              teacher: { select: { id: true, name: true, teacherProfile: { select: { profileImage: true } } } },
             },
           },
         },
@@ -225,12 +226,20 @@ export const getStudentDashboard = async (req, res) => {
   for (const lesson of accessibleLessons) {
     const availability = computeLessonAvailability(lesson, now);
     const prog = progressByLesson.get(lesson.id);
+    if (lesson.isFree && prog && lesson.course.teacher && !myTeachersMap.has(lesson.course.teacher.id)) {
+      myTeachersMap.set(lesson.course.teacher.id, {
+        id: lesson.course.teacher.id,
+        name: lesson.course.teacher.name,
+        photoUrl: toSafeHttpsUrl(lesson.course.teacher.teacherProfile?.profileImage?.secure_url),
+      });
+    }
     const watchedPercent = prog?.watchedPercent ?? 0;
     const threshold = Number(lesson.requiredWatchPercentage || quizThreshold);
 
     if (watchedPercent >= threshold) lessonsWatched += 1;
     if (availability === "available" || availability === "ending_soon") {
       lessonsAvailableNow += 1;
+      const thumbnailUrl = createProtectedThumbnailUrl(lesson.video, lesson.availableUntil);
       const item = {
         lessonId: lesson.id,
         title: lesson.title,
@@ -238,6 +247,7 @@ export const getStudentDashboard = async (req, res) => {
         watchedPercent,
         windowEnd: lesson.availableUntil.toISOString(),
         availability,
+        ...(thumbnailUrl ? { thumbnailUrl } : {}),
       };
       if (watchedPercent > 0 && watchedPercent < 100) {
         continueCandidates.push({ item, updatedAt: prog.updatedAt });
