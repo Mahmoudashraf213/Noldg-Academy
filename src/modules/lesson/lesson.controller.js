@@ -2,7 +2,18 @@ import { AppError } from "../../utils/appError.js";
 import { Prisma } from "@prisma/client";
 import { queueMediaCleanup } from "../../utils/media-cleanup.js";
 import { notifyCourseStudents } from "../notification/notification.utils.js";
-import { assertLessonUploadsUnused, createLessonUpload, prepareLessonMedia } from "./lesson-upload.utils.js";
+import { assertLessonUploadsUnused, createLessonUploadTicket, prepareLessonMedia } from "./lesson-upload.utils.js";
+import {
+  fetchBunnyVideoFromUrl,
+  fetchBunnyVideoMetadata,
+  isBunnyVideoEnabled,
+  verifyBunnyWebhookAuth,
+} from "./bunny.provider.js";
+import {
+  buildArchiveDownloadFileName,
+  isColdArchiveConfigured,
+  signColdArchiveDownloadUrl,
+} from "../../utils/cold-archive.provider.js";
 import { messages } from "../../utils/constant/messages.js";
 import {
   Course,
@@ -14,11 +25,13 @@ import {
   lessonStatuses,
   lessonTypes,
   productTypes,
+  roles,
   teacherApprovalStatuses,
 } from "../../utils/constant/enum.js";
 import {
   discardUploadedLessonMedia,
   attachmentId,
+  ensureCourseBunnyCollection,
 } from "./lesson.utils.js";
 
 // Find an approved teacher's course before allowing lesson management.
@@ -89,11 +102,54 @@ const getOwnedLessonIds = async (courseId, lessonIds) => {
   return owned;
 };
 
+export const normalizeLessonChapters = (chapters, durationSeconds) => {
+  if (!Array.isArray(chapters)) return [];
+  const normalized = chapters
+    .filter((item) => item && typeof item.title === "string" && Number.isFinite(Number(item.startSeconds)))
+    .map((item) => ({
+      title: item.title.trim(),
+      startSeconds: Math.max(0, Math.floor(Number(item.startSeconds))),
+    }))
+    .sort((a, b) => a.startSeconds - b.startSeconds);
+
+  if (Number.isFinite(durationSeconds) && durationSeconds > 0) {
+    const outOfRange = normalized.find((item) => item.startSeconds >= durationSeconds);
+    if (outOfRange) {
+      throw new AppError(messages.error.invalidRequest, 400, "CHAPTER_OUT_OF_RANGE");
+    }
+  }
+  return normalized;
+};
+
+const resolveTeacherVideoState = (video, videoArchive) => {
+  if (!video?.publicId) {
+    return videoArchive?.key ? "archived" : "none";
+  }
+  if (video.status === "failed") return "failed";
+  if (video.status === "processing") return "processing";
+  if (video.provider === "bunny" && !(Number(video.duration) > 0)) return "processing";
+  return "ready";
+};
+
+export const formatVideoArchive = (archive) => {
+  if (!archive || typeof archive !== "object" || !archive.key) return undefined;
+  return {
+    status: archive.status === "restoring" ? "restoring" : "archived",
+    ...(archive.provider ? { provider: String(archive.provider) } : {}),
+    key: String(archive.key),
+    ...(Number.isFinite(Number(archive.sizeBytes)) ? { sizeBytes: Number(archive.sizeBytes) } : {}),
+    ...(archive.archivedAt ? { archivedAt: String(archive.archivedAt) } : {}),
+    ...(archive.lastRestoredAt ? { lastRestoredAt: String(archive.lastRestoredAt) } : {}),
+  };
+};
+
 const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date()) => {
   const attachments = (Array.isArray(lesson.attachments) ? lesson.attachments : []).map((item) => ({
     ...item,
     ...(item?.publicId ? { id: attachmentId(item) } : {}),
   }));
+  const chapters = normalizeLessonChapters(lesson.chapters);
+  const videoArchive = formatVideoArchive(lesson.videoArchive);
   const startLocked = Boolean(lesson.availableFrom && new Date(lesson.availableFrom) <= now);
   const minimumAllowedEnd =
     lesson.availableUntil && ownedIds.has(lesson.id)
@@ -102,14 +158,37 @@ const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date()) 
   return {
     ...lesson,
     attachments,
+    chapters,
+    videoState: resolveTeacherVideoState(lesson.video, lesson.videoArchive),
+    ...(videoArchive ? { videoArchive } : {}),
     startLocked,
     ...(minimumAllowedEnd ? { minimumAllowedEnd } : {}),
   };
 };
 
 export const getTeacherLessonById = async (req, res, next) => {
-  const lesson = await getTeacherLesson(req.authUser.id, req.validatedParams.lessonId, next);
+  let lesson = await getTeacherLesson(req.authUser.id, req.validatedParams.lessonId, next);
   if (!lesson) return;
+  if (lesson.video?.provider === "bunny" && lesson.video.status === "processing") {
+    try {
+      const synced = await fetchBunnyVideoMetadata(lesson.video.publicId, lesson.video.libraryId);
+      if (synced.status !== lesson.video.status || synced.duration !== lesson.video.duration) {
+        const nextArchive =
+          lesson.videoArchive?.status === "restoring" && synced.status !== "processing"
+            ? { ...lesson.videoArchive, status: "archived" }
+            : undefined;
+        lesson = await Lesson.update({
+          where: { id: lesson.id },
+          data: {
+            video: { ...lesson.video, ...synced },
+            ...(nextArchive ? { videoArchive: nextArchive } : {}),
+          },
+        });
+      }
+    } catch {
+      // Keep current DB state if Bunny API is transiently unreachable during polling.
+    }
+  }
   const ownedIds = await getOwnedLessonIds(lesson.courseId, [lesson.id]);
   return res.status(200).json({
     message: messages.lesson.fetchedSuccessfully,
@@ -132,12 +211,22 @@ export const deleteLessonAttachment = async (req, res, next) => {
   return res.status(200).json({ message: messages.lesson.updated, success: true });
 };
 
-// Authorize the teacher before issuing a direct Cloudinary upload signature.
+// Authorize the teacher before issuing a direct Bunny TUS or Cloudinary upload ticket.
 export const signLessonUpload = async (req, res, next) => {
   const course = await getTeacherCourse(req.authUser._id, req.validatedParams.courseId, next);
   if (!course) return;
 
-  const data = createLessonUpload({ teacherId: req.authUser._id, courseId: course.id, ...req.body });
+  const collectionId =
+    req.body?.kind === "video" && isBunnyVideoEnabled()
+      ? await ensureCourseBunnyCollection(course)
+      : undefined;
+
+  const data = await createLessonUploadTicket({
+    teacherId: req.authUser._id,
+    courseId: course.id,
+    ...(collectionId ? { collectionId } : {}),
+    ...req.body,
+  });
   return res.status(200).json({ message: messages.lesson.uploadReady, success: true, data });
 };
 
@@ -213,7 +302,9 @@ export const createLesson = async (req, res, next) => {
   }
 
   const media = await prepareLessonMedia(req.files, req.body, { teacherId: req.authUser._id, courseId: course.id });
-  const { videoUploadToken, attachmentUploadTokens, ...lessonData } = req.body;
+  const { videoUploadToken, attachmentUploadTokens, chapters, ...lessonData } = req.body;
+  const normalizedChapters =
+    chapters !== undefined ? normalizeLessonChapters(chapters, Number(media.video?.duration)) : undefined;
   let lesson;
   try {
     lesson = await prisma.$transaction(async (transaction) => {
@@ -222,6 +313,7 @@ export const createLesson = async (req, res, next) => {
         data: {
           courseId: course.id,
           ...lessonData,
+          ...(normalizedChapters !== undefined && { chapters: normalizedChapters }),
           availableFrom: req.body.availableFrom ? new Date(req.body.availableFrom) : null,
           availableUntil: req.body.availableUntil ? new Date(req.body.availableUntil) : null,
           ...(media.video && { video: media.video }),
@@ -264,9 +356,13 @@ export const updateLesson = async (req, res, next) => {
   }
 
   const media = await prepareLessonMedia(req.files, req.body, { teacherId: req.authUser._id, courseId: lesson.courseId });
-  const { videoUploadToken, attachmentUploadTokens, ...lessonData } = req.body;
+  const { videoUploadToken, attachmentUploadTokens, chapters, ...lessonData } = req.body;
+  const effectiveDuration = Number(media.video?.duration ?? lesson.video?.duration);
+  const normalizedChapters =
+    chapters !== undefined ? normalizeLessonChapters(chapters, effectiveDuration) : undefined;
   const updatedData = {
     ...lessonData,
+    ...(normalizedChapters !== undefined && { chapters: normalizedChapters }),
     ...(req.body.availableFrom && {
       availableFrom: new Date(req.body.availableFrom),
     }),
@@ -340,7 +436,12 @@ export const updateLessonStatus = async (req, res, next) => {
   const updatedLesson = await prisma.$transaction(async (transaction) => {
     const current = await transaction.lesson.findUnique({ where: { id: lesson.id } });
     if (!current) throw new AppError(messages.lesson.notFound, 404);
-    if (status === lessonStatuses.PUBLISHED && (!current.video?.publicId || !(Number(current.video.duration) > 0) || !current.availableFrom || !current.availableUntil || current.availableUntil <= current.availableFrom || current.availableUntil <= new Date())) {
+    const isVideoReady =
+      Boolean(current.video?.publicId) &&
+      current.video.status !== "processing" &&
+      current.video.status !== "failed" &&
+      Number(current.video.duration) > 0;
+    if (status === lessonStatuses.PUBLISHED && (!isVideoReady || !current.availableFrom || !current.availableUntil || current.availableUntil <= current.availableFrom || current.availableUntil <= new Date())) {
       throw new AppError(messages.lesson.videoRequired, 409, "LESSON_NOT_PUBLISHABLE");
     }
     const updated = await transaction.lesson.update({
@@ -368,4 +469,154 @@ export const updateLessonStatus = async (req, res, next) => {
     success: true,
     data: formatLessonForTeacher(updatedLesson, ownedIds),
   });
+};
+
+// Resolve a lesson for its owning approved teacher or super_admin only (plain admin is forbidden).
+const getLessonForTeacherOrSuperAdmin = async (authUser, lessonId, next) => {
+  if (authUser?.role === roles.SUPER_ADMIN) {
+    const lesson = await Lesson.findUnique({ where: { id: lessonId } });
+    if (!lesson) {
+      next(new AppError(messages.lesson.notFound, 404));
+      return null;
+    }
+    return lesson;
+  }
+  if (authUser?.role === roles.TEACHER) {
+    return getTeacherLesson(authUser.id || authUser._id, lessonId, next);
+  }
+  next(new AppError(messages.auth.unauthorized || messages.error.invalidRequest, 403, "FORBIDDEN"));
+  return null;
+};
+
+// Restore an archived video server-to-server from S3 cold storage straight back into Bunny Stream.
+export const restoreLessonVideoArchive = async (req, res, next) => {
+  const lesson = await getLessonForTeacherOrSuperAdmin(req.authUser, req.validatedParams.lessonId, next);
+  if (!lesson) return;
+
+  if (!lesson.videoArchive?.key) {
+    return next(new AppError(messages.lesson.notFound, 404, "ARCHIVE_NOT_FOUND"));
+  }
+  if (!isColdArchiveConfigured()) {
+    return next(new AppError(messages.error.invalidRequest, 503, "ARCHIVE_PROVIDER_UNCONFIGURED"));
+  }
+  if (!isBunnyVideoEnabled()) {
+    return next(new AppError(messages.error.invalidRequest, 503, "VIDEO_PROVIDER_UNCONFIGURED"));
+  }
+  if (lesson.video?.publicId && lesson.video.status !== "failed") {
+    return next(new AppError(messages.error.invalidRequest, 409, "VIDEO_ALREADY_ACTIVE"));
+  }
+
+  const course = await Course.findUnique?.({ where: { id: lesson.courseId } });
+  const collectionId = course ? await ensureCourseBunnyCollection(course) : undefined;
+  const { url: presignedSourceUrl } = await signColdArchiveDownloadUrl({
+    key: lesson.videoArchive.key,
+    bucketOverride: lesson.videoArchive.bucket,
+    expiresInSeconds: 900,
+    asAttachment: false,
+  });
+
+  const restoredVideo = await fetchBunnyVideoFromUrl({
+    sourceUrl: presignedSourceUrl,
+    title: lesson.title,
+    collectionId,
+  });
+
+  const nextVideo = {
+    ...restoredVideo,
+    ...(Number(lesson.videoArchive.duration) > 0
+      ? { duration: Math.round(Number(lesson.videoArchive.duration)) }
+      : {}),
+  };
+  const nextArchive = {
+    ...lesson.videoArchive,
+    status: "restoring",
+    lastRestoredAt: new Date().toISOString(),
+  };
+
+  const updatedLesson = await Lesson.update({
+    where: { id: lesson.id },
+    data: {
+      video: nextVideo,
+      videoArchive: nextArchive,
+    },
+  });
+
+  const ownedIds = await getOwnedLessonIds(updatedLesson.courseId, [updatedLesson.id]);
+  return res.status(200).json({
+    message: messages.lesson.updated,
+    success: true,
+    data: formatLessonForTeacher(updatedLesson, ownedIds),
+  });
+};
+
+// Issue a short-lived signed download URL for an archived lesson video (owning teacher or super_admin).
+export const downloadLessonVideoArchive = async (req, res, next) => {
+  const lesson = await getLessonForTeacherOrSuperAdmin(req.authUser, req.validatedParams.lessonId, next);
+  if (!lesson) return;
+
+  if (!lesson.videoArchive?.key) {
+    return next(new AppError(messages.lesson.notFound, 404, "ARCHIVE_NOT_FOUND"));
+  }
+  if (!isColdArchiveConfigured()) {
+    return next(new AppError(messages.error.invalidRequest, 503, "ARCHIVE_PROVIDER_UNCONFIGURED"));
+  }
+
+  const fileName = buildArchiveDownloadFileName(
+    lesson.title,
+    lesson.videoArchive.originalFormat || "mp4"
+  );
+  const { url, expiresAt } = await signColdArchiveDownloadUrl({
+    key: lesson.videoArchive.key,
+    bucketOverride: lesson.videoArchive.bucket,
+    fileName,
+    asAttachment: true,
+  });
+
+  return res.status(200).json({
+    message: messages.lesson.fetchedSuccessfully,
+    success: true,
+    data: {
+      url,
+      expiresAt,
+      fileName,
+      key: lesson.videoArchive.key,
+      ...(Number.isFinite(Number(lesson.videoArchive.sizeBytes))
+        ? { sizeBytes: Number(lesson.videoArchive.sizeBytes) }
+        : {}),
+    },
+  });
+};
+
+// Receive authenticated Bunny Stream webhooks to mark encoded lessons ready/failed with authoritative duration.
+export const handleBunnyWebhook = async (req, res, next) => {
+  if (!verifyBunnyWebhookAuth(req, req.rawBody || JSON.stringify(req.body || {}))) {
+    return next(new AppError(messages.user.unauthorized, 401, "UNAUTHORIZED"));
+  }
+  const videoGuid = typeof req.body?.VideoGuid === "string" ? req.body.VideoGuid.trim() : "";
+  const libraryId = req.body?.VideoLibraryId !== undefined ? String(req.body.VideoLibraryId).trim() : undefined;
+  if (!videoGuid) {
+    return res.status(200).json({ received: true, ignored: true });
+  }
+  const lesson = await Lesson.findFirst({
+    where: {
+      video: { path: ["publicId"], equals: videoGuid },
+    },
+    select: { id: true, video: true, videoArchive: true },
+  });
+  if (!lesson || lesson.video?.provider !== "bunny") {
+    return res.status(200).json({ received: true, matched: false });
+  }
+  const synced = await fetchBunnyVideoMetadata(videoGuid, libraryId || lesson.video.libraryId);
+  const nextArchive =
+    lesson.videoArchive?.status === "restoring" && synced.status !== "processing"
+      ? { ...lesson.videoArchive, status: "archived" }
+      : undefined;
+  await Lesson.update({
+    where: { id: lesson.id },
+    data: {
+      video: { ...lesson.video, ...synced },
+      ...(nextArchive ? { videoArchive: nextArchive } : {}),
+    },
+  });
+  return res.status(200).json({ received: true, matched: true, status: synced.status });
 };

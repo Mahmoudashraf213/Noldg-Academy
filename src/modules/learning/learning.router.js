@@ -8,7 +8,7 @@ import { lessonIdParamsSchema } from "../lesson/lesson.validation.js";
 import { assessmentIdParamsSchema } from "../assessment/assessment.validation.js";
 import { getMyAssessmentDetail, getMyAssessments, getMyAttempts } from "../attempt/attempt.controller.js";
 import { getMeAssessmentsQuerySchema, getMeAttemptsQuerySchema } from "../attempt/attempt.validation.js";
-import { closePlaybackSession, getLessonProgress, getMyLesson, getMyLessons, savePlaybackHeartbeat, startPlaybackSession, updateWatchRequirement } from "./learning.controller.js";
+import { closePlaybackSession, getLessonProgress, getMyLesson, getMyLessons, refreshPlaybackSource, savePlaybackHeartbeat, startPlaybackSession, updateWatchRequirement } from "./learning.controller.js";
 import { myLessonsSchema, playbackHeartbeatSchema, playbackSessionParamsSchema, startPlaybackSchema, updateWatchRequirementSchema } from "./learning.validation.js";
 
 const learningRouter = Router();
@@ -21,6 +21,7 @@ myLearningRouter.get("/assessments", isAuthenticated(), isStudent, isValid(getMe
 myLearningRouter.get("/assessments/:assessmentId", isAuthenticated(), isStudent, isValid(assessmentIdParamsSchema, "params"), asyncHandler(getMyAssessmentDetail));
 myLearningRouter.get("/attempts", isAuthenticated(), isStudent, isValid(getMeAttemptsQuerySchema, "query"), asyncHandler(getMyAttempts));
 playbackRouter.post("/:sessionId/heartbeat", isAuthenticated(), isStudent, isValid(playbackSessionParamsSchema, "params"), isValid(playbackHeartbeatSchema), asyncHandler(savePlaybackHeartbeat));
+playbackRouter.post("/:sessionId/refresh-source", isAuthenticated(), isStudent, isValid(playbackSessionParamsSchema, "params"), asyncHandler(refreshPlaybackSource));
 playbackRouter.post("/:sessionId/close", isAuthenticated(), isStudent, isValid(playbackSessionParamsSchema, "params"), asyncHandler(closePlaybackSession));
 
 learningRouter.post(

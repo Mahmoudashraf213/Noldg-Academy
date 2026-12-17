@@ -15,9 +15,22 @@ const availabilityWindowRule = {
   "lesson.availabilityWindow": messages.lesson.availabilityWindowInvalid,
 };
 
+const lessonChapterSchema = joi.object({
+  title: joi.string().trim().min(2).max(80).required(),
+  startSeconds: joi.number().integer().min(0).max(86400).required(),
+});
+
+const lessonChaptersField = joi
+  .array()
+  .items(lessonChapterSchema)
+  .max(30)
+  .unique((a, b) => a.startSeconds === b.startSeconds)
+  .optional();
+
 const lessonUploadFields = {
   videoUploadToken: joi.string().max(4096).optional(),
   attachmentUploadTokens: joi.array().items(joi.string().max(4096)).max(10).unique().optional(),
+  chapters: lessonChaptersField,
 };
 
 export const lessonUploadSchema = joi.object({

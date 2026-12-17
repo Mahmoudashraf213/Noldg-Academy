@@ -3,7 +3,10 @@ import { isAuthenticated } from "../../middleware/authentication.js";
 import { isAuthorized } from "../../middleware/autheraization.js";
 import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
+import { rateLimit } from "../../middleware/rate-limit.js";
 import { roles } from "../../utils/constant/enum.js";
+import { getAdminArchives, runAdminArchiveJob } from "./archive.controller.js";
+import { listAdminArchivesQuerySchema } from "./archive.validation.js";
 import {
   createAdmin,
   getAdmins,
@@ -153,6 +156,18 @@ adminRouter.patch(
 );
 adminRouter.get("/settings", isSuperAdmin, asyncHandler(getTargetAdminSettings));
 adminRouter.patch("/settings", isSuperAdmin, validateAdminSettingsPatch, asyncHandler(patchTargetAdminSettings));
+adminRouter.get(
+  "/archives",
+  isSuperAdmin,
+  isValid(listAdminArchivesQuerySchema, "query"),
+  asyncHandler(getAdminArchives)
+);
+adminRouter.post(
+  "/archives/run",
+  isSuperAdmin,
+  rateLimit({ scope: "admin-archive-run", limit: 5, windowMs: 300000, key: (req) => req.authUser.id }),
+  asyncHandler(runAdminArchiveJob)
+);
 adminRouter.use("/finance", isSuperAdmin, financeRouter);
 adminRouter.use("/audit-logs", isSuperAdmin, auditRouter);
 

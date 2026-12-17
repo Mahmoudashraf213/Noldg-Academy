@@ -315,12 +315,13 @@ model TeacherOffering {
 }
 
 model Course {
-  id        String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
-  teacherId String   @db.VarChar(24)
-  trackId   String   @db.VarChar(24)
-  subjectId String   @db.VarChar(24)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  id                String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  teacherId         String   @db.VarChar(24)
+  trackId           String   @db.VarChar(24)
+  subjectId         String   @db.VarChar(24)
+  bunnyCollectionId String?  @db.VarChar(64)
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(3)
 
   teacher  User       @relation("CourseTeacher", fields: [teacherId], references: [id], onDelete: Cascade)
   track    StudyTrack @relation(fields: [trackId], references: [id], onDelete: Restrict)
@@ -346,7 +347,9 @@ model Lesson {
   availableFrom DateTime? @db.Timestamptz(3)
   availableUntil DateTime? @db.Timestamptz(3)
   video         Json?
+  videoArchive  Json?
   attachments   Json     @default("[]")
+  chapters      Json     @default("[]")
   publishedAt   DateTime? @db.Timestamptz(3)
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)

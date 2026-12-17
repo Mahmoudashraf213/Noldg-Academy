@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { Lesson, LessonProgress, PlaybackSession, prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
 import { attachmentId } from "../lesson/lesson.utils.js";
+import { normalizeLessonChapters } from "../lesson/lesson.controller.js";
 import {
   applyNoStoreHeaders,
   createProtectedVideoSource,
@@ -33,7 +34,7 @@ const studentLessonWhere = (studentId, trackId) => ({
 const studentLessonSelect = (studentId) => ({
   id: true, courseId: true, title: true, description: true, type: true, isFree: true,
   prerequisiteLessonId: true,
-  availableFrom: true, availableUntil: true, video: true, attachments: true,
+  availableFrom: true, availableUntil: true, video: true, attachments: true, chapters: true,
   product: { select: { id: true } },
   progress: { where: { studentId }, select: { videoPublicId: true, durationSeconds: true, watchedSeconds: true, lastPosition: true } },
   course: {
@@ -92,6 +93,7 @@ const formatStudentLesson = (lesson, now) => {
       sizeBytes: attachment.sizeBytes ?? null,
       type: attachmentMimeType(attachment),
     })),
+    chapters: normalizeLessonChapters(lesson.chapters),
     quiz: {
       available:
         progress.thresholdReached &&
@@ -197,6 +199,24 @@ export const startLessonPlayback = async (req, res) => {
   req.body.lessonId = req.validatedParams.lessonId;
   req.lessonPlaybackContract = true;
   return startPlaybackSession(req, res);
+};
+
+// Silently issue a fresh short-lived signed video source for an active playback session (keeps long lessons uninterrupted).
+export const refreshPlaybackSource = async (req, res) => {
+  const now = new Date();
+  const session = await getActivePlaybackSession(req.authUser, req.validatedParams.sessionId, prisma, now);
+  const lesson = await Lesson.findUnique({ where: { id: session.lessonId } });
+  await assertLessonPlaybackAccess(req.authUser, lesson, prisma, now);
+  if (lesson.video.publicId !== session.videoPublicId || Number(lesson.video.duration) !== session.durationSeconds) {
+    throw new AppError(messages.learning.videoChanged, 409, "VIDEO_CHANGED");
+  }
+  applyNoStoreHeaders(res);
+  const source = createProtectedVideoSource(lesson.video, lesson.availableUntil);
+  return res.status(200).json({
+    sessionId: session.id,
+    source,
+    serverNow: new Date(),
+  });
 };
 
 // Credit plausible continuous playback once, using server time rather than client duration claims.

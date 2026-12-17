@@ -1,5 +1,7 @@
 import cors from "cors";
 import { cleanupRequestUploads } from "./middleware/upload-cleanup.js";
+import { asyncHandler } from "./middleware/asyncHandler.js";
+import { handleBunnyWebhook } from "./modules/lesson/lesson.controller.js";
 import { rateLimit } from "./middleware/rate-limit.js";
 import { globalErrorHandling } from "./utils/appError.js";
 import { myLearningRouter, playbackRouter } from "./modules/learning/learning.router.js";
@@ -39,8 +41,17 @@ export const bootStrap = (app, express) => {
   if (process.env.NODE_ENV === "production" && (Buffer.byteLength(process.env.SECRET_KEY || "", "utf8") < 32 || process.env.ACCESS_TOKEN_TTL === "none")) {
     throw new Error("Production requires a SECRET_KEY of at least 32 bytes and an expiring access token");
   }
-  // parse req
-  app.use(express.json({ limit: "100kb", inflate: false }));
+  app.disable("x-powered-by");
+  // parse req (preserve rawBody on webhook paths for cryptographic HMAC verification)
+  app.use(express.json({
+    limit: "100kb",
+    inflate: false,
+    verify: (req, _res, buf) => {
+      if (req.originalUrl?.startsWith("/api/webhooks/")) {
+        req.rawBody = buf.toString("utf8");
+      }
+    },
+  }));
   app.use(cleanupRequestUploads);
   // On Vercel serverless, flush queued FCM pushes & course fanout rows before the response freezes the runtime.
   app.use((req, res, next) => {
@@ -74,7 +85,8 @@ export const bootStrap = (app, express) => {
   app.use(cors(corsOptions));
   // routes
   const apiRateLimit = rateLimit({ scope: "api-ip", limit: 1000, windowMs: 60000 });
-  app.use("/api", (req, res, next) => req.path.startsWith("/jobs/") ? next() : apiRateLimit(req, res, next));
+  app.use("/api", (req, res, next) => req.path.startsWith("/jobs/") || req.path.startsWith("/webhooks/") ? next() : apiRateLimit(req, res, next));
+  app.post("/api/webhooks/bunny", asyncHandler(handleBunnyWebhook));
   app.use("/api/auth", authRouter);
   app.use("/api/devices", deviceRouter);
   app.use("/api/users", userRouter);

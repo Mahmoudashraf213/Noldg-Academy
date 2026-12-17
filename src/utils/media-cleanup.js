@@ -1,5 +1,6 @@
 import { prisma } from "../../db/index.js";
 import cloudinary from "./cloud.js";
+import { deleteBunnyVideo } from "../modules/lesson/bunny.provider.js";
 import { messages } from "./constant/messages.js";
 
 // Delete detached assets after the database transaction has committed.
@@ -20,7 +21,14 @@ export const cleanupDetachedMedia = async () => {
       processed = true;
       const task = await transaction.mediaCleanupTask.findUnique({ where: { id: taskId } });
       attempts = task.attempts;
-      const result = await cloudinary.uploader.destroy(task.asset.publicId, { resource_type: task.resourceType, type: task.authenticated ? "authenticated" : "upload", timeout: 10000 });
+      const result =
+        task.asset?.provider === "bunny"
+          ? await deleteBunnyVideo(task.asset.publicId, task.asset.libraryId)
+          : await cloudinary.uploader.destroy(task.asset.publicId, {
+              resource_type: task.resourceType,
+              type: task.authenticated ? "authenticated" : "upload",
+              timeout: 10000,
+            });
       if (!["ok", "not found"].includes(result.result)) throw new Error(messages.error.cleanupFailed);
       await transaction.mediaCleanupTask.update({ where: { id: taskId }, data: { status: "completed" } });
     });

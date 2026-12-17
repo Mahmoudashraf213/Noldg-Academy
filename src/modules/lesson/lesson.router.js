@@ -14,6 +14,8 @@ import {
   updateLesson,
   updateLessonStatus,
   deleteLessonAttachment,
+  restoreLessonVideoArchive,
+  downloadLessonVideoArchive,
 } from "./lesson.controller.js";
 import { downloadLessonAttachment, getLessonAccess } from "./lesson-access.controller.js";
 import { lessonAccessQuerySchema, lessonPlaybackSchema } from "../learning/learning.validation.js";
@@ -31,10 +33,30 @@ import {
 
 const lessonRouter = Router();
 const isTeacher = isAuthorized([roles.TEACHER]);
+const isTeacherOrSuperAdmin = isAuthorized([roles.TEACHER, roles.SUPER_ADMIN]);
 const isStudent = isAuthorized([roles.STUDENT]);
 
 lessonRouter.get("/:lessonId/attachments/:attachmentId/download", isAuthenticated(), isStudent, isValid(lessonAttachmentParamsSchema, "params"), asyncHandler(downloadLessonAttachment));
 lessonRouter.delete("/:lessonId/attachments/:attachmentId", isAuthenticated(), isTeacher, isValid(lessonAttachmentParamsSchema, "params"), asyncHandler(deleteLessonAttachment));
+
+// Restore an archived video back to Bunny Stream or issue a short-lived signed MP4 download link.
+// Restricted to the owning teacher and super_admin (plain admin is intentionally excluded).
+lessonRouter.post(
+  "/:lessonId/restore-archive",
+  isAuthenticated(),
+  isTeacherOrSuperAdmin,
+  isValid(lessonIdParamsSchema, "params"),
+  rateLimit({ scope: "lesson-archive-restore", limit: 10, windowMs: 900000, key: (req) => req.authUser.id }),
+  asyncHandler(restoreLessonVideoArchive)
+);
+lessonRouter.get(
+  "/:lessonId/archive-download",
+  isAuthenticated(),
+  isTeacherOrSuperAdmin,
+  isValid(lessonIdParamsSchema, "params"),
+  rateLimit({ scope: "lesson-archive-download", limit: 20, windowMs: 900000, key: (req) => req.authUser.id }),
+  asyncHandler(downloadLessonVideoArchive)
+);
 
 lessonRouter.post("/:lessonId/playback", isAuthenticated(), isStudent, isValid(lessonIdParamsSchema, "params"), isValid(lessonPlaybackSchema), asyncHandler(startLessonPlayback));
 

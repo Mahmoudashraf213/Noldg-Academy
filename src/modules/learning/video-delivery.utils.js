@@ -1,4 +1,5 @@
 import cloudinary from "../../utils/cloud.js";
+import { signBunnyHlsUrl } from "../lesson/bunny.provider.js";
 
 const DEFAULT_VIDEO_URL_TTL_SECONDS = 5 * 60;
 const MIN_VIDEO_URL_TTL_SECONDS = 60;
@@ -20,12 +21,18 @@ export const applyNoStoreHeaders = (res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
 };
 
-// Build a short-lived signed Cloudinary video URL (HLS .m3u8 when enabled, otherwise authenticated stream).
+// Build a short-lived signed video source (Bunny Stream HS256 HLS directory token, or Cloudinary HLS/authenticated stream).
 export const createProtectedVideoSource = (video, availableUntil) => {
   const ttlSeconds = getVideoUrlTtlSeconds();
   const cappedMs = Math.min(availableUntil.getTime(), Date.now() + ttlSeconds * 1000);
   const expiresAt = new Date(cappedMs);
   const expiresAtUnix = Math.floor(cappedMs / 1000);
+
+  if (video?.provider === "bunny") {
+    const url = signBunnyHlsUrl({ videoGuid: video.publicId, expiresAtUnix });
+    return { method: "hls", url, expiresAt };
+  }
+
   const mode = getVideoDeliveryMode();
 
   if (mode === "hls") {

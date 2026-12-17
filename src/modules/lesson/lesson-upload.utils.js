@@ -5,6 +5,13 @@ import { generateToken, verifyToken } from "../../utils/token.js";
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
 import { uploadLessonMedia } from "./lesson.utils.js";
+import {
+  BUNNY_MAX_VIDEO_BYTES,
+  BUNNY_TUS_CHUNK_BYTES,
+  createBunnyVideoSlot,
+  fetchBunnyVideoMetadata,
+  isBunnyVideoEnabled,
+} from "./bunny.provider.js";
 
 // Issue a course-scoped ticket and sign only server-selected upload parameters.
 export const createLessonUpload = ({ teacherId, courseId, kind, name }) => {
@@ -33,6 +40,36 @@ export const createLessonUpload = ({ teacherId, courseId, kind, name }) => {
   };
 };
 
+// Issue a Bunny Stream TUS upload ticket for videos when Bunny keys are configured, else Cloudinary form-post.
+export const createLessonUploadTicket = async ({ teacherId, courseId, kind, name, collectionId }) => {
+  if (kind === "video" && isBunnyVideoEnabled()) {
+    const slot = await createBunnyVideoSlot({ title: name, collectionId, expiresInSeconds: 3600 });
+    const uploadToken = generateToken({
+      payload: {
+        tokenType: "lesson_upload",
+        provider: "bunny",
+        libraryId: slot.libraryId,
+        teacherId,
+        courseId,
+        kind,
+        name,
+        publicId: slot.guid,
+      },
+      expiresIn: "2h",
+    });
+    return {
+      method: "tus",
+      url: slot.url,
+      headers: slot.headers,
+      uploadToken,
+      expiresAt: slot.expiresAt,
+      maxBytes: BUNNY_MAX_VIDEO_BYTES,
+      chunkSizeBytes: BUNNY_TUS_CHUNK_BYTES,
+    };
+  }
+  return createLessonUpload({ teacherId, courseId, kind, name });
+};
+
 // Fetch provider metadata instead of accepting client-supplied URLs or asset details.
 export const resolveLessonUpload = async (token, { teacherId, courseId, kind }) => {
   const payload = verifyToken(token);
@@ -42,6 +79,16 @@ export const resolveLessonUpload = async (token, { teacherId, courseId, kind }) 
   }
   if (payload.tokenType !== "lesson_upload" || payload.teacherId !== teacherId || payload.courseId !== courseId || payload.kind !== kind) {
     throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
+  }
+  if (payload.provider === "bunny" && kind === "video") {
+    const bunnyAsset = await fetchBunnyVideoMetadata(payload.publicId, payload.libraryId);
+    if (bunnyAsset.status === "failed") {
+      throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
+    }
+    if (bunnyAsset.bytes && bunnyAsset.bytes > BUNNY_MAX_VIDEO_BYTES) {
+      throw new AppError(messages.error.invalidRequest, 400, "UPLOAD_REJECTED");
+    }
+    return bunnyAsset;
   }
   const resourceType = kind === "video" ? "video" : "raw";
   let resource;
