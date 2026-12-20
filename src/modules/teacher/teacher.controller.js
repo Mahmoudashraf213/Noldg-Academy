@@ -652,6 +652,24 @@ export const getPublicTeachers = async (req, res) => {
             { user: { is: { name: { contains: q, mode: "insensitive" } } } },
             { bio: { contains: q, mode: "insensitive" } },
             { offerings: { some: { subject: { is: { name: { contains: q, mode: "insensitive" } } } } } },
+            {
+              user: {
+                is: {
+                  courses: {
+                    some: {
+                      ...(effectiveTrackId ? { trackId: effectiveTrackId } : {}),
+                      ...(subjectId ? { subjectId } : {}),
+                      lessons: {
+                        some: {
+                          status: lessonStatuses.PUBLISHED,
+                          title: { contains: q, mode: "insensitive" },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
           ],
         }
       : {}),

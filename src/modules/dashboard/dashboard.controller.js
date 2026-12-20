@@ -34,6 +34,9 @@ const toSafeHttpsUrl = (url) => {
   }
 };
 
+const resolveProfilePhotoUrl = (profileImage) =>
+  toSafeHttpsUrl(profileImage?.url ?? profileImage?.secure_url);
+
 const computeLessonAvailability = (lesson, now) => {
   if (lesson.availableFrom && lesson.availableFrom > now) return "upcoming";
   if (lesson.availableUntil && lesson.availableUntil <= now) return "ended";
@@ -158,7 +161,7 @@ export const getStudentDashboard = async (req, res) => {
         myTeachersMap.set(teacher.id, {
           id: teacher.id,
           name: teacher.name,
-          photoUrl: toSafeHttpsUrl(teacher.teacherProfile?.profileImage?.secure_url),
+          photoUrl: resolveProfilePhotoUrl(teacher.teacherProfile?.profileImage),
         });
       }
     }
@@ -230,7 +233,7 @@ export const getStudentDashboard = async (req, res) => {
       myTeachersMap.set(lesson.course.teacher.id, {
         id: lesson.course.teacher.id,
         name: lesson.course.teacher.name,
-        photoUrl: toSafeHttpsUrl(lesson.course.teacher.teacherProfile?.profileImage?.secure_url),
+        photoUrl: resolveProfilePhotoUrl(lesson.course.teacher.teacherProfile?.profileImage),
       });
     }
     const watchedPercent = prog?.watchedPercent ?? 0;

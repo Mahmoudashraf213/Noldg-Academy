@@ -22,3 +22,43 @@ test("teacher discovery hides averages until there are three ratings", async () 
     prisma.teacherRating.groupBy = oldRatings;
   }
 });
+
+test("teacher discovery search matches published lesson titles within the student track", async () => {
+  const oldFind = prisma.teacherProfile.findMany;
+  let capturedWhere = null;
+  try {
+    prisma.teacherProfile.findMany = async ({ where }) => {
+      capturedWhere = where;
+      return [];
+    };
+    const res = { status() { return this; }, json(body) { return body; } };
+    await getPublicTeachers(
+      {
+        authUser: { roles: "student", trackId: "track-1" },
+        validatedQuery: { page: 1, limit: 20, q: "الدرس الاول", subjectId: "sub-1" },
+      },
+      res
+    );
+    const lessonClause = capturedWhere?.OR?.find((entry) => entry?.user?.is?.courses);
+    assert.deepEqual(lessonClause, {
+      user: {
+        is: {
+          courses: {
+            some: {
+              trackId: "track-1",
+              subjectId: "sub-1",
+              lessons: {
+                some: {
+                  status: "published",
+                  title: { contains: "الدرس الاول", mode: "insensitive" },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  } finally {
+    prisma.teacherProfile.findMany = oldFind;
+  }
+});

@@ -291,7 +291,15 @@ test("student dashboard myTeachers includes teachers whose free lesson was start
         availableFrom: new Date(now - 3600_000),
         availableUntil: new Date(now + 3600_000),
         video: null,
-        course: { id: "c1", teacherId: "t-started", teacher: { id: "t-started", name: "Mr. A", teacherProfile: null } },
+        course: {
+          id: "c1",
+          teacherId: "t-started",
+          teacher: {
+            id: "t-started",
+            name: "Mr. A",
+            teacherProfile: { profileImage: { url: "https://res.cloudinary.com/noldg/teacher.jpg" } },
+          },
+        },
       },
       {
         id: "lsn-unstarted",
@@ -308,8 +316,8 @@ test("student dashboard myTeachers includes teachers whose free lesson was start
     const res = mockRes();
     const payload = await getStudentDashboard({ authUser: { id: "stu1", name: "Omar" } }, res);
     assert.deepEqual(
-      payload.myTeachers.map((t) => t.id),
-      ["t-started"]
+      payload.myTeachers.map((t) => ({ id: t.id, photoUrl: t.photoUrl })),
+      [{ id: "t-started", photoUrl: "https://res.cloudinary.com/noldg/teacher.jpg" }]
     );
   } finally {
     prisma.user.findUnique = saved.userFindUnique;
