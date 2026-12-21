@@ -16,6 +16,10 @@ export const getMyEntitlementsSchema = joi.object({
   source: joi.string().valid(...Object.values(entitlementSources)).optional(),
 });
 
+export const grantIdParamsSchema = joi.object({
+  grantId: generalFields.objectId.required(),
+});
+
 // Allow account managers to inspect entitlements for a student or a product.
 export const getEntitlementsSchema = getMyEntitlementsSchema.keys({
   studentId: generalFields.objectId.optional(),

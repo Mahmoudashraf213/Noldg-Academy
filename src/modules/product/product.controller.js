@@ -110,16 +110,25 @@ const syncPackageLessons = async (transaction, current, lessonIds) => {
   if (lessonIds.length > current.announcedLessonCount) {
     throw new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR");
   }
+  const existingLinks = Array.isArray(current.lessonLinks) ? current.lessonLinks : [];
+  const existingIds = new Set(existingLinks.map(({ lessonId }) => lessonId));
   const lessons = lessonIds.length
     ? await transaction.lesson.findMany({
         where: { id: { in: lessonIds }, courseId: current.courseId },
-        select: { id: true },
+        select: { id: true, isFree: true, status: true },
       })
     : [];
   if (lessons.length !== lessonIds.length) {
     throw new AppError(messages.product.lessonNotFound, 400);
   }
-  const existingLinks = Array.isArray(current.lessonLinks) ? current.lessonLinks : [];
+  const hasInvalidAddition = lessons.some(
+    (lesson) =>
+      !existingIds.has(lesson.id) &&
+      (lesson.isFree === true || lesson.status === lessonStatuses.ARCHIVED)
+  );
+  if (hasInvalidAddition) {
+    throw new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR");
+  }
   const removed = existingLinks
     .filter(({ lessonId }) => !lessonIds.includes(lessonId))
     .map(({ lessonId }) => lessonId);

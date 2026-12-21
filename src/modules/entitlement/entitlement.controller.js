@@ -61,6 +61,54 @@ export const createGrant = async (req, res) => {
   });
 };
 
+// Revoke an administration complimentary grant only (super admin cannot delete teacher-issued grants or paid orders).
+export const revokeAdminGrant = async (req, res) => {
+  const { grantId } = req.validatedParams;
+  await prisma.$transaction(async (transaction) => {
+    const existing = await transaction.productAccess.findUnique({
+      where: { id: grantId },
+      select: {
+        id: true,
+        studentId: true,
+        productId: true,
+        source: true,
+        product: { select: { name: true } },
+      },
+    });
+    if (!existing) {
+      throw new AppError(messages.teacher.grantNotFound, 404, "GRANT_NOT_FOUND");
+    }
+    if (existing.source !== entitlementSources.COMPLIMENTARY) {
+      throw new AppError(messages.entitlement.revokeForbidden, 403, "GRANT_REVOKE_FORBIDDEN");
+    }
+    await transaction.productAccess.delete({ where: { id: existing.id } });
+    await transaction.auditLog.create({
+      data: {
+        actorId: req.authUser.id,
+        action: "admin_grant_revoked",
+        entityType: "product_access",
+        entityId: existing.id,
+        details: { studentId: existing.studentId, productId: existing.productId, source: existing.source },
+      },
+    });
+    await fanoutNotification({
+      userIds: [existing.studentId],
+      managerRoles: notificationManagers,
+      type: "access_revoked",
+      title: "Complimentary access revoked",
+      body: existing.product.name,
+      entityId: existing.id,
+      eventKey: `access_revoked:${existing.id}`,
+    }, transaction);
+  });
+
+  return res.status(200).json({
+    message: messages.entitlement.revoked,
+    success: true,
+    data: { id: grantId },
+  });
+};
+
 // List paid and complimentary access while keeping students scoped to their own records.
 export const getEntitlements = async (req, res) => {
   const { page, limit, source, studentId, productId } = req.validatedQuery;

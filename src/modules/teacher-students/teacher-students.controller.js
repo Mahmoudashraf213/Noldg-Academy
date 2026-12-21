@@ -352,6 +352,31 @@ export const getTeacherStudentDetail = async (req, res, next) => {
   });
 };
 
+// Look up one active student by exact normalized phone for granting complimentary access — returns display name & track only (zero contact PII).
+export const lookupTeacherStudent = async (req, res, next) => {
+  const teacherId = req.authUser.id;
+  await assertApprovedTeacher(teacherId);
+  const { phone } = req.validatedQuery;
+
+  const student = await prisma.user.findFirst({
+    where: { roles: roles.STUDENT, status: userStatuses.ACTIVE, phone },
+    select: {
+      id: true,
+      name: true,
+      track: { select: { id: true, name: true } },
+    },
+  });
+  if (!student) {
+    return next(new AppError(messages.teacher.studentNotFound, 404, "STUDENT_NOT_FOUND"));
+  }
+
+  return res.status(200).json({
+    id: student.id,
+    displayName: student.name,
+    track: student.track ? { id: student.track.id, name: student.track.name } : null,
+  });
+};
+
 // List complimentary grants issued to a student for this teacher's products.
 export const listTeacherStudentGrants = async (req, res, next) => {
   const teacherId = req.authUser.id;
@@ -375,6 +400,8 @@ export const listTeacherStudentGrants = async (req, res, next) => {
     select: {
       id: true,
       productId: true,
+      source: true,
+      confirmedBy: true,
       reason: true,
       createdAt: true,
       product: {
@@ -393,7 +420,12 @@ export const listTeacherStudentGrants = async (req, res, next) => {
       productId: grant.productId,
       productName: grant.product.name,
       courseTitle: grant.product.course.subject.name,
-      source: entitlementSources.TEACHER_GRANT,
+      source:
+        grant.source === entitlementSources.COMPLIMENTARY
+          ? entitlementSources.COMPLIMENTARY
+          : entitlementSources.TEACHER_GRANT,
+      canRevoke:
+        grant.source === entitlementSources.TEACHER_GRANT && grant.confirmedBy === teacherId,
       reason: grant.reason || "Teacher grant",
       grantedAt: grant.createdAt.toISOString(),
     })),
@@ -421,6 +453,8 @@ export const createTeacherStudentGrant = async (req, res) => {
       select: {
         id: true,
         name: true,
+        type: true,
+        lesson: { select: { status: true } },
         course: {
           select: {
             teacherId: true,
@@ -432,6 +466,9 @@ export const createTeacherStudentGrant = async (req, res) => {
     });
     if (!product || product.course.teacherId !== teacherId) {
       throw new AppError(messages.teacher.productNotOwned, 403, "PRODUCT_NOT_OWNED_BY_TEACHER");
+    }
+    if (product.type === productTypes.LESSON && product.lesson?.status === lessonStatuses.ARCHIVED) {
+      throw new AppError(messages.order.notPurchasable, 409, "PRODUCT_NOT_PURCHASABLE");
     }
     if (student.trackId && student.trackId !== product.course.trackId) {
       throw new AppError(messages.user.unauthorized, 403, "FORBIDDEN");
@@ -481,10 +518,69 @@ export const createTeacherStudentGrant = async (req, res) => {
       productName: product.name,
       courseTitle: product.course.subject.name,
       source: entitlementSources.TEACHER_GRANT,
+      canRevoke: true,
       reason: created.reason,
       grantedAt: created.createdAt.toISOString(),
     };
   });
 
   return res.status(201).json(grant);
+};
+
+// Revoke a complimentary grant that was created by this authenticated teacher only (never admin or paid access).
+export const revokeTeacherStudentGrant = async (req, res) => {
+  const teacherId = req.authUser.id;
+  const { studentId, grantId } = req.validatedParams;
+
+  await prisma.$transaction(async (transaction) => {
+    await assertApprovedTeacher(teacherId, transaction);
+    const existing = await transaction.productAccess.findFirst({
+      where: { id: grantId, studentId },
+      select: {
+        id: true,
+        productId: true,
+        source: true,
+        confirmedBy: true,
+        product: {
+          select: {
+            name: true,
+            course: { select: { teacherId: true } },
+          },
+        },
+      },
+    });
+    if (!existing) {
+      throw new AppError(messages.teacher.grantNotFound, 404, "GRANT_NOT_FOUND");
+    }
+    if (
+      existing.product.course.teacherId !== teacherId ||
+      existing.source !== entitlementSources.TEACHER_GRANT ||
+      existing.confirmedBy !== teacherId
+    ) {
+      throw new AppError(messages.teacher.grantRevokeForbidden, 403, "GRANT_REVOKE_FORBIDDEN");
+    }
+
+    await transaction.productAccess.delete({ where: { id: existing.id } });
+    await transaction.auditLog.create({
+      data: {
+        actorId: teacherId,
+        action: "teacher_grant_revoked",
+        entityType: "product_access",
+        entityId: existing.id,
+        details: { studentId, productId: existing.productId, source: existing.source },
+      },
+    });
+    await fanoutNotification({
+      userIds: [studentId],
+      managerRoles: notificationManagers,
+      type: "access_revoked",
+      title: "Complimentary access revoked",
+      body: existing.product.name,
+      entityId: existing.id,
+      eventKey: `access_revoked:${existing.id}`,
+      data: { productId: existing.productId, productName: existing.product.name },
+    }, transaction);
+  });
+
+  return res.status(200).json({ revoked: true, id: grantId });
 };

@@ -5,6 +5,15 @@ export const teacherStudentIdParamsSchema = joi.object({
   studentId: generalFields.objectId.required(),
 });
 
+export const teacherGrantIdParamsSchema = joi.object({
+  studentId: generalFields.objectId.required(),
+  grantId: generalFields.objectId.required(),
+});
+
+export const lookupTeacherStudentQuerySchema = joi.object({
+  phone: generalFields.phone.required(),
+});
+
 export const listTeacherStudentsQuerySchema = joi.object({
   courseId: generalFields.objectId.optional(),
   q: joi.string().trim().max(100).allow("").optional(),

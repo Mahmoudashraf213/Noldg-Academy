@@ -158,6 +158,9 @@ export const messages = {
         productNotOwned: "You can only grant access to your own active products",
         grantAlreadyExists: "The student already has access to this product",
         grantCreated: "Complimentary access granted successfully",
+        grantRevoked: "Complimentary access revoked successfully",
+        grantNotFound: "Complimentary grant not found",
+        grantRevokeForbidden: "You can only revoke complimentary grants that you created",
     },
     // Messages returned by teacher course endpoints.
     course: {
@@ -266,6 +269,8 @@ export const messages = {
         ...generateMessage("Entitlement"),
         granted: "Educational grant created successfully",
         alreadyGranted: "The student already has access to this product",
+        revoked: "Educational grant revoked successfully",
+        revokeForbidden: "Only complimentary grants issued by administration can be revoked here",
     },
     // Messages returned by orders, manual payments, and purchase approval.
     order: {

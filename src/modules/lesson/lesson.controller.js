@@ -143,7 +143,7 @@ export const formatVideoArchive = (archive) => {
   };
 };
 
-const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date()) => {
+const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date(), priceByLessonId = new Map()) => {
   const attachments = (Array.isArray(lesson.attachments) ? lesson.attachments : []).map((item) => ({
     ...item,
     ...(item?.publicId ? { id: attachmentId(item) } : {}),
@@ -155,6 +155,7 @@ const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date()) 
     lesson.availableUntil && ownedIds.has(lesson.id)
       ? new Date(lesson.availableUntil).toISOString()
       : undefined;
+  const price = priceByLessonId.get(lesson.id);
   const { videoArchive: _rawVideoArchive, ...restLesson } = lesson;
   return {
     ...restLesson,
@@ -162,6 +163,7 @@ const formatLessonForTeacher = (lesson, ownedIds = new Set(), now = new Date()) 
     chapters,
     videoState: resolveTeacherVideoState(lesson.video, lesson.videoArchive),
     ...(videoArchive ? { videoArchive } : {}),
+    ...(price !== undefined ? { price } : {}),
     startLocked,
     ...(minimumAllowedEnd ? { minimumAllowedEnd } : {}),
   };
@@ -274,8 +276,22 @@ export const getCourseLessons = async (req, res, next) => {
     }),
     Lesson.count({ where }),
   ]);
-  const ownedIds = await getOwnedLessonIds(course.id, lessons.map(({ id }) => id));
-  const formatted = lessons.map((lesson) => formatLessonForTeacher(lesson, ownedIds, now));
+  const lessonIds = lessons.map(({ id }) => id);
+  const [ownedIds, lessonProducts] = await Promise.all([
+    getOwnedLessonIds(course.id, lessonIds),
+    lessonIds.length && prisma?.product?.findMany
+      ? prisma.product.findMany({
+          where: { type: productTypes.LESSON, lessonId: { in: lessonIds } },
+          select: { lessonId: true, price: true },
+        })
+      : [],
+  ]);
+  const priceByLessonId = new Map(
+    (Array.isArray(lessonProducts) ? lessonProducts : [])
+      .filter((item) => item?.lessonId && typeof item.price === "number")
+      .map((item) => [item.lessonId, item.price]),
+  );
+  const formatted = lessons.map((lesson) => formatLessonForTeacher(lesson, ownedIds, now, priceByLessonId));
 
   return res.status(200).json({
     message: messages.lesson.fetchedSuccessfully,
@@ -455,6 +471,19 @@ export const updateLessonStatus = async (req, res, next) => {
             : null,
       },
     });
+    if (transaction.product?.updateMany) {
+      if (status === lessonStatuses.ARCHIVED) {
+        await transaction.product.updateMany({
+          where: { type: productTypes.LESSON, lessonId: lesson.id },
+          data: { isActive: false },
+        });
+      } else if (current.status === lessonStatuses.ARCHIVED && !current.isFree) {
+        await transaction.product.updateMany({
+          where: { type: productTypes.LESSON, lessonId: lesson.id },
+          data: { isActive: true },
+        });
+      }
+    }
     if (status !== current.status) await notifyCourseStudents({
       courseId: updated.courseId, lessonId: updated.id, isFree: updated.isFree,
       type: status === lessonStatuses.PUBLISHED ? "lesson_published" : "lesson_unpublished",

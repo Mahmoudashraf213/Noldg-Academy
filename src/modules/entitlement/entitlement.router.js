@@ -4,11 +4,12 @@ import { isAuthorized } from "../../middleware/autheraization.js";
 import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
 import { roles } from "../../utils/constant/enum.js";
-import { createGrant, getEntitlements } from "./entitlement.controller.js";
+import { createGrant, getEntitlements, revokeAdminGrant } from "./entitlement.controller.js";
 import {
   createGrantSchema,
   getEntitlementsSchema,
   getMyEntitlementsSchema,
+  grantIdParamsSchema,
 } from "./entitlement.validation.js";
 
 const entitlementRouter = Router();
@@ -21,6 +22,15 @@ entitlementRouter.post(
   isAuthorized([roles.ADMIN, roles.SUPER_ADMIN, roles.TEACHER]),
   isValid(createGrantSchema),
   asyncHandler(createGrant)
+);
+
+// Super admins may revoke administration complimentary grants only (never teacher-issued grants or paid orders).
+entitlementRouter.delete(
+  "/grants/:grantId",
+  isAuthenticated(),
+  isAuthorized([roles.SUPER_ADMIN]),
+  isValid(grantIdParamsSchema, "params"),
+  asyncHandler(revokeAdminGrant)
 );
 
 // Students see their paid purchases and individually granted products.
