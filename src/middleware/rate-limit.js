@@ -28,3 +28,28 @@ export const loginAccountKey = (req) => {
   const raw = req.body.phone || req.body.name || "";
   return normalizePhone(raw) || String(raw).trim().toLowerCase();
 };
+
+// Lightweight in-memory burst guard for global read traffic (avoids writing to Postgres on every GET).
+const memoryBuckets = new Map();
+
+export const memoryRateLimit = ({ scope, limit, windowMs, key = (req) => req.ip || req.socket.remoteAddress }) => {
+  return (req, res, next) => {
+    const now = Date.now();
+    const windowId = Math.floor(now / windowMs);
+    const bucketKey = `${scope}:${windowId}:${key(req)}`;
+    if (memoryBuckets.size > 5000) {
+      for (const [k, entry] of memoryBuckets) {
+        if (entry.expiresAt <= now) memoryBuckets.delete(k);
+      }
+    }
+    const existing = memoryBuckets.get(bucketKey);
+    const count = (existing && existing.expiresAt > now ? existing.count : 0) + 1;
+    const expiresAt = (windowId + 1) * windowMs;
+    memoryBuckets.set(bucketKey, { count, expiresAt });
+    if (count > limit) {
+      res.setHeader("Retry-After", Math.max(1, Math.ceil((expiresAt - now) / 1000)));
+      return next(new AppError(messages.error.rateLimited, 429));
+    }
+    return next();
+  };
+};

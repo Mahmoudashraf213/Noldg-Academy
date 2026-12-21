@@ -15,6 +15,7 @@ import {
 import { resolvePeriodStartUtc } from "../../utils/cairo-date.js";
 import { isResultsVisibleForAttempt } from "../assessment/assessment.utils.js";
 import { createProtectedThumbnailUrl } from "../learning/video-delivery.utils.js";
+import { optimizeCloudinaryImageUrl } from "../../utils/cloud.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -35,7 +36,7 @@ const toSafeHttpsUrl = (url) => {
 };
 
 const resolveProfilePhotoUrl = (profileImage) =>
-  toSafeHttpsUrl(profileImage?.url ?? profileImage?.secure_url);
+  optimizeCloudinaryImageUrl(toSafeHttpsUrl(profileImage?.url ?? profileImage?.secure_url));
 
 const computeLessonAvailability = (lesson, now) => {
   if (lesson.availableFrom && lesson.availableFrom > now) return "upcoming";
@@ -95,6 +96,7 @@ export const getStudentDashboard = async (req, res) => {
                 id: true,
                 teacherId: true,
                 trackId: true,
+                subject: { select: { name: true } },
                 teacher: {
                   select: {
                     id: true,
@@ -157,13 +159,19 @@ export const getStudentDashboard = async (req, res) => {
       teacher?.status === userStatuses.ACTIVE &&
       teacher.teacherProfile?.approvalStatus === teacherApprovalStatuses.APPROVED
     ) {
-      if (!myTeachersMap.has(teacher.id)) {
-        myTeachersMap.set(teacher.id, {
+      let entry = myTeachersMap.get(teacher.id);
+      if (!entry) {
+        entry = {
           id: teacher.id,
           name: teacher.name,
           photoUrl: resolveProfilePhotoUrl(teacher.teacherProfile?.profileImage),
-        });
+          courseIds: new Set(),
+          subjectNames: new Set(),
+        };
+        myTeachersMap.set(teacher.id, entry);
       }
+      entry.courseIds.add(product.courseId);
+      if (product.course.subject?.name) entry.subjectNames.add(product.course.subject.name);
     }
     ownedAnyCourseIds.add(product.courseId);
     if (product.type === productTypes.LESSON && product.lessonId) {
@@ -202,6 +210,7 @@ export const getStudentDashboard = async (req, res) => {
             select: {
               id: true,
               teacherId: true,
+              subject: { select: { name: true } },
               teacher: { select: { id: true, name: true, teacherProfile: { select: { profileImage: true } } } },
             },
           },
@@ -229,12 +238,20 @@ export const getStudentDashboard = async (req, res) => {
   for (const lesson of accessibleLessons) {
     const availability = computeLessonAvailability(lesson, now);
     const prog = progressByLesson.get(lesson.id);
-    if (lesson.isFree && prog && lesson.course.teacher && !myTeachersMap.has(lesson.course.teacher.id)) {
-      myTeachersMap.set(lesson.course.teacher.id, {
-        id: lesson.course.teacher.id,
-        name: lesson.course.teacher.name,
-        photoUrl: resolveProfilePhotoUrl(lesson.course.teacher.teacherProfile?.profileImage),
-      });
+    if (lesson.isFree && prog && lesson.course.teacher) {
+      let entry = myTeachersMap.get(lesson.course.teacher.id);
+      if (!entry) {
+        entry = {
+          id: lesson.course.teacher.id,
+          name: lesson.course.teacher.name,
+          photoUrl: resolveProfilePhotoUrl(lesson.course.teacher.teacherProfile?.profileImage),
+          courseIds: new Set(),
+          subjectNames: new Set(),
+        };
+        myTeachersMap.set(lesson.course.teacher.id, entry);
+      }
+      entry.courseIds.add(lesson.courseId);
+      if (lesson.course.subject?.name) entry.subjectNames.add(lesson.course.subject.name);
     }
     const watchedPercent = prog?.watchedPercent ?? 0;
     const threshold = Number(lesson.requiredWatchPercentage || quizThreshold);
@@ -382,9 +399,44 @@ export const getStudentDashboard = async (req, res) => {
     expiresAt: order.expiresAt ? order.expiresAt.toISOString() : null,
   }));
 
-  const myTeachers = [...myTeachersMap.values()].map((teacher) => ({
+  const trackSubjectsRaw =
+    student?.trackId && prisma?.course?.findMany
+      ? await prisma.course.findMany({
+          where: {
+            trackId: student.trackId,
+            subject: { is: { isActive: true } },
+            teacher: {
+              status: userStatuses.ACTIVE,
+              teacherProfile: { is: { approvalStatus: teacherApprovalStatuses.APPROVED } },
+            },
+          },
+          select: {
+            teacherId: true,
+            subject: { select: { id: true, name: true } },
+          },
+        })
+      : [];
+
+  const subjectTeacherSets = new Map();
+  for (const row of trackSubjectsRaw) {
+    if (!row.subject?.id) continue;
+    let entry = subjectTeacherSets.get(row.subject.id);
+    if (!entry) {
+      entry = { id: row.subject.id, name: row.subject.name, teachers: new Set() };
+      subjectTeacherSets.set(row.subject.id, entry);
+    }
+    entry.teachers.add(row.teacherId);
+  }
+  const trackSubjects = [...subjectTeacherSets.values()]
+    .map(({ id, name, teachers }) => ({ id, name, teacherCount: teachers.size }))
+    .filter((item) => item.teacherCount > 0)
+    .sort((a, b) => b.teacherCount - a.teacherCount || a.name.localeCompare(b.name, "ar"));
+
+  const myTeachers = [...myTeachersMap.values()].map(({ courseIds, subjectNames, ...teacher }) => ({
     ...teacher,
     newLessonsCount: newLessonsByTeacher.get(teacher.id) ?? 0,
+    coursesCount: courseIds?.size ?? 0,
+    subjects: [...(subjectNames ?? [])],
   }));
 
   return res.status(200).json({
@@ -408,6 +460,7 @@ export const getStudentDashboard = async (req, res) => {
     upcomingAssessments: upcomingAssessments.slice(0, 10),
     recentResults,
     myTeachers,
+    trackSubjects,
   });
 };
 

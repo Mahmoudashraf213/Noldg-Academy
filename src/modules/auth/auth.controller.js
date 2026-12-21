@@ -5,6 +5,14 @@ import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
 import { generateToken, verifyToken } from "../../utils/token.js";
 import { normalizePhone } from "../../utils/phone.js";
+import {
+  deleteCloudImage,
+  optimizeCloudinaryImageUrl,
+  uploadCompressedProfileImage,
+} from "../../utils/cloud.js";
+import { deleteFile } from "../../utils/file-functions.js";
+import { queueMediaCleanup } from "../../utils/media-cleanup.js";
+import { evaluateStudentTrackChangeEligibility } from "./academic-year.utils.js";
 import { StudyTrack, User, prisma } from "../../../db/index.js";
 import { academicStages, academicSystems, deviceStatuses, roles, userStatuses } from "../../utils/constant/enum.js";
 import {
@@ -69,14 +77,22 @@ const publicUser = (user) => {
   return userData;
 };
 
-// Flatten optional teacherProfile fields into the public user envelope (shared by login & /me).
+// Flatten optional teacherProfile & student photo/track-lock fields into the public user envelope (shared by login & /me).
 const formatPublicProfile = (user) => {
-  const { teacherProfile, ...account } = publicUser(user);
+  const { teacherProfile, profileImage, ...account } = publicUser(user);
+  const rawAvatarUrl = teacherProfile?.profileImage?.url || profileImage?.url || null;
+  const avatarUrl = rawAvatarUrl ? optimizeCloudinaryImageUrl(rawAvatarUrl) : null;
+  const trackEligibility =
+    user.roles === roles.STUDENT ? evaluateStudentTrackChangeEligibility(user) : null;
   return {
     ...account,
+    ...(avatarUrl && { avatarUrl }),
+    ...(trackEligibility && {
+      trackChangeLocked: !trackEligibility.allowed,
+      nextTrackChangeAt: trackEligibility.nextAllowedAt,
+    }),
     ...(teacherProfile && {
       bio: teacherProfile.bio,
-      ...(teacherProfile.profileImage?.url && { avatarUrl: teacherProfile.profileImage.url }),
       applicationStatus: teacherProfile.approvalStatus,
       rejectionReason: teacherProfile.rejectionReason,
     }),
@@ -687,21 +703,39 @@ export const getUserProfile = async (req, res, next) => {
   });
 };
 
-// Update the authenticated user's profile (name, phone, and student-only parentPhone & trackId).
+// Update the authenticated user's profile (name, phone, profile photo, and student-only parentPhone & once-per-academic-year trackId).
 export const updateUserProfile = async (req, res, next) => {
-  const { name, phone, parentPhone, trackId } = req.body;
+  const { name, phone, parentPhone, trackId } = req.body || {};
+  const hasAnyField = Boolean(
+    name !== undefined ||
+    phone !== undefined ||
+    parentPhone !== undefined ||
+    trackId !== undefined ||
+    req.file
+  );
+  if (!hasAnyField) {
+    return next(new AppError(messages.error.invalidRequest, 400, "VALIDATION_ERROR"));
+  }
+
   const user = await User.findUnique({ where: { id: req.authUser.id } });
 
   if (!user) {
+    if (req.file) deleteFile(req.file.path);
     return next(new AppError(messages.user.notExist, 404));
   }
 
   if (parentPhone !== undefined && user.roles !== roles.STUDENT) {
+    if (req.file) deleteFile(req.file.path);
     return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
   }
 
+  const now = new Date();
+  let isChangingExistingTrack = false;
   if (trackId !== undefined) {
-    if (user.roles !== roles.STUDENT) return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
+    if (user.roles !== roles.STUDENT) {
+      if (req.file) deleteFile(req.file.path);
+      return next(new AppError(messages.user.unauthorized, 403, "FORBIDDEN"));
+    }
     const track = await StudyTrack.findFirst({
       where: {
         id: trackId,
@@ -712,14 +746,39 @@ export const updateUserProfile = async (req, res, next) => {
         NOT: { system: { in: [academicSystems.AMERICAN_DIPLOMA, academicSystems.EGYPTIAN_BACCALAUREATE] }, stage: { not: academicStages.SECONDARY } },
       },
     });
-    if (!track) return next(new AppError(messages.academic.trackNotExist, 404));
+    if (!track) {
+      if (req.file) deleteFile(req.file.path);
+      return next(new AppError(messages.academic.trackNotExist, 404));
+    }
+    isChangingExistingTrack = Boolean(user.trackId && trackId !== user.trackId);
+    if (isChangingExistingTrack) {
+      const eligibility = evaluateStudentTrackChangeEligibility(user, now);
+      if (!eligibility.allowed) {
+        if (req.file) deleteFile(req.file.path);
+        return next(
+          new AppError(messages.user.trackChangeLimitReached, 409, "TRACK_CHANGE_LIMIT_REACHED", {
+            nextTrackChangeAt: eligibility.nextAllowedAt,
+          })
+        );
+      }
+    }
   }
 
   const normalizedPhone = phone ? normalizePhone(phone) : undefined;
   if (normalizedPhone && normalizedPhone !== user.phone) {
     const existingPhoneUser = await User.findFirst({ where: { phone: normalizedPhone, id: { not: user.id } } });
     if (existingPhoneUser && !(await purgeExpiredPendingDeletionIfNeeded(existingPhoneUser))) {
+      if (req.file) deleteFile(req.file.path);
       return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
+    }
+  }
+
+  let uploadedProfileImage = null;
+  if (req.file) {
+    try {
+      uploadedProfileImage = await uploadCompressedProfileImage(req.file.path, "noldg_academy/students");
+    } finally {
+      deleteFile(req.file.path);
     }
   }
 
@@ -730,10 +789,29 @@ export const updateUserProfile = async (req, res, next) => {
     ...(normalizedPhone && { phone: normalizedPhone }),
     ...(normalizedParentPhone && { parentPhone: normalizedParentPhone }),
     ...(trackId && { trackId }),
+    ...(isChangingExistingTrack && { trackChangedAt: now }),
+    ...(uploadedProfileImage && { profileImage: uploadedProfileImage }),
   };
 
-  const updatedUser = await User.update({ where: { id: user.id }, data });
-  const result = publicUser(updatedUser);
+  let updatedUser;
+  try {
+    updatedUser = await User.update({ where: { id: user.id }, data });
+  } catch (error) {
+    if (uploadedProfileImage?.publicId) {
+      await deleteCloudImage(uploadedProfileImage.publicId).catch(() =>
+        queueMediaCleanup(uploadedProfileImage, "image", false).catch(() => {})
+      );
+    }
+    throw error;
+  }
+
+  if (uploadedProfileImage && user.profileImage?.publicId) {
+    await deleteCloudImage(user.profileImage.publicId).catch(() =>
+      queueMediaCleanup(user.profileImage, "image", false).catch(() => {})
+    );
+  }
+
+  const result = formatPublicProfile(updatedUser);
 
   return res.status(200).json({
     message: messages.user.updated,

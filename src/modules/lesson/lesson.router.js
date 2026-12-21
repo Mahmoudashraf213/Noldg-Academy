@@ -13,6 +13,7 @@ import {
   getTeacherLessonById,
   updateLesson,
   updateLessonStatus,
+  deleteLesson,
   deleteLessonAttachment,
   restoreLessonVideoArchive,
   downloadLessonVideoArchive,
@@ -132,6 +133,15 @@ lessonRouter.patch(
   isValid(lessonIdParamsSchema, "params"),
   isValid(updateLessonStatusSchema),
   asyncHandler(updateLessonStatus)
+);
+
+// Permanently delete an unused lesson created by mistake; lessons with purchases, grants, attempts, or bundle links must be archived.
+lessonRouter.delete(
+  "/:lessonId",
+  isAuthenticated(),
+  isTeacher,
+  isValid(lessonIdParamsSchema, "params"),
+  asyncHandler(deleteLesson)
 );
 
 export default lessonRouter;

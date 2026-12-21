@@ -6,6 +6,7 @@ import { messages } from "../../utils/constant/messages.js";
 import { isAuthenticated } from "../../middleware/authentication.js";
 import { isValid } from "../../middleware/vaildation.js";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
+import { cloudUploads } from "../../utils/multer-cloud.js";
 import {
   loginSchema,
   registerSchema,
@@ -105,7 +106,14 @@ authRouter.patch("/password", isAuthenticated(), isValid(changePasswordSchema), 
 authRouter.get("/", isAuthenticated(), asyncHandler(getUserProfile));
 authRouter.get("/me", isAuthenticated(), asyncHandler(getUserProfile));
 
-authRouter.patch("/me", isAuthenticated(), isValid(updateUserSchema), asyncHandler(updateUserProfile));
+const optionalProfileImageUpload = (req, res, next) => {
+  if (req.is?.("multipart/form-data")) {
+    return cloudUploads({}).single("profileImage")(req, res, next);
+  }
+  return next();
+};
+
+authRouter.patch("/me", isAuthenticated(), optionalProfileImageUpload, isValid(updateUserSchema), asyncHandler(updateUserProfile));
 authRouter.delete(
   "/me",
   isAuthenticated(),

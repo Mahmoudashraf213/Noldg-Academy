@@ -45,6 +45,15 @@ export const isAuthenticated = ({ streamTicket = false } = {}) => {
         roles: true,
         createdAt: true,
         updatedAt: true,
+        devices: {
+          where: {
+            deviceId: payload.deviceId,
+            status: deviceStatuses.ACTIVE,
+            revokedAt: null,
+          },
+          select: { id: true, revokedAt: true },
+          take: 1,
+        },
       },
     });
 
@@ -69,19 +78,24 @@ export const isAuthenticated = ({ streamTicket = false } = {}) => {
       return next(new AppError(messages.auth.deviceIdMismatch, 401));
     }
 
-    const device = await Device.findFirst({
-      where: {
-        userId: authUser.id,
-        deviceId: payload.deviceId,
-        status: deviceStatuses.ACTIVE,
-      },
-    });
+    const joinedDevice = Array.isArray(authUser.devices) ? authUser.devices[0] : undefined;
+    const device =
+      Array.isArray(authUser.devices)
+        ? joinedDevice
+        : await Device.findFirst({
+            where: {
+              userId: authUser.id,
+              deviceId: payload.deviceId,
+              status: deviceStatuses.ACTIVE,
+            },
+          });
 
     if (!device || device.revokedAt) {
       return next(new AppError(messages.auth.deviceIdMismatch, 401));
     }
 
-    req.authUser = { ...authUser, _id: authUser.id };
+    const { devices: _attachedDevices, ...userWithoutDevices } = authUser;
+    req.authUser = { ...userWithoutDevices, _id: authUser.id };
     if (streamTicket) req.streamAuthPayload = payload;
 
     next();

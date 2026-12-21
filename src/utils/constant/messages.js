@@ -120,6 +120,7 @@ export const messages = {
         invalidDeletionToken: "Invalid or expired account deletion session. Please sign in again.",
         registrationClosed: "Registration is currently closed",
         lastSuperAdmin: "The last active super admin cannot be suspended",
+        trackChangeLimitReached: "You can change your academic track once per academic year",
         unauthorized: "Unauthorized",
     },
     // Messages returned by academic catalog endpoints.
@@ -174,6 +175,8 @@ export const messages = {
         created: "Lesson created successfully",
         fetchedSuccessfully: "Lessons fetched successfully",
         updated: "Lesson updated successfully",
+        deleted: "Lesson deleted successfully",
+        deleteHasDependencies: "This lesson cannot be permanently deleted because it has student purchases, grants, quiz attempts, or bundle links. Archive it instead.",
         courseNotFound: "Course not found",
         notFound: "Lesson not found",
         teacherApprovalRequired: "Teacher approval is required to manage lessons",

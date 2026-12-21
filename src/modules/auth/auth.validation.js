@@ -27,13 +27,13 @@ export const loginSchema = joi.object({
   password: joi.string().custom((value, helpers) => Buffer.byteLength(value, "utf8") <= 72 ? value : helpers.error("any.invalid")).required(),
 });
 
-// Allow profile updates (excluding email) while rejecting an empty update body.
+// Allow profile updates (JSON fields or multipart photo upload; emptiness guarded in controller).
 export const updateUserSchema = joi.object({
   trackId: generalFields.objectId.optional(),
   name: generalFields.name.optional(),
   phone: generalFields.phone.optional(),
   parentPhone: generalFields.phone.optional(),
-}).min(1);
+});
 
 export const forgotPasswordSchema = joi.object({
   phone: generalFields.phone.required(),

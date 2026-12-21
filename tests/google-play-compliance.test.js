@@ -597,7 +597,10 @@ test("native SSAID upgrade migrates matching legacy device row in-place and retu
     assert.equal(teacherRes.statusCode, 200);
     assert.equal(teacherRes.body.user.applicationStatus, "approved");
     assert.equal(teacherRes.body.user.bio, "Physics teacher");
-    assert.equal(teacherRes.body.user.avatarUrl, "https://res.cloudinary.com/demo/image/upload/t.jpg");
+    assert.equal(
+      teacherRes.body.user.avatarUrl,
+      "https://res.cloudinary.com/demo/image/upload/f_auto,q_auto:good,w_600,c_limit/t.jpg"
+    );
     assert.equal(teacherRes.body.user.teacherProfile, undefined);
   } finally {
     User.findFirst = origFindFirst;

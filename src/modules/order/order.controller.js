@@ -2,6 +2,7 @@ import { fanoutNotification, notificationManagers } from "../notification/notifi
 import { Order, prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
 import { messages } from "../../utils/constant/messages.js";
+import { normalizePhone } from "../../utils/phone.js";
 import { grantProductAccess } from "../lesson/lesson-access.utils.js";
 import { recordOrderSale } from "../ledger/ledger.utils.js";
 import {
@@ -26,6 +27,24 @@ const orderDetailInclude = {
   approval: true,
   student: { select: { id: true, name: true, phone: true } },
   teacher: { select: { id: true, name: true } },
+  product: {
+    select: {
+      course: {
+        select: {
+          subject: { select: { name: true } },
+          track: { select: { name: true } },
+        },
+      },
+    },
+  },
+};
+
+const formatOrderCourseName = (order) => {
+  const course = order.product?.course;
+  const subjectName = course?.subject?.name?.trim() || "";
+  const trackName = course?.track?.name?.trim() || "";
+  if (subjectName && trackName) return `${subjectName} — ${trackName}`;
+  return subjectName || trackName || null;
 };
 
 const toPublicOrderStatus = (status) => {
@@ -61,7 +80,9 @@ export const formatTargetOrder = (order, serverNow = new Date()) => ({
     id: order.productId,
     name: order.productName,
     type: order.productType,
+    ...(formatOrderCourseName(order) ? { courseName: formatOrderCourseName(order) } : {}),
   },
+  ...(formatOrderCourseName(order) ? { courseName: formatOrderCourseName(order) } : {}),
   teacher: {
     id: order.teacher?.id ?? order.teacherId,
     name: order.teacher?.name ?? null,
@@ -140,6 +161,8 @@ export const createOrder = async (req, res, next) => {
           select: {
             teacherId: true,
             trackId: true,
+            subject: { select: { name: true } },
+            track: { select: { name: true } },
             teacher: {
               select: { id: true, name: true, roles: true, status: true, teacherProfile: true },
             },
@@ -302,6 +325,12 @@ export const createOrder = async (req, res, next) => {
       ...order,
       payment,
       approval,
+      product: {
+        course: {
+          subject: product.course.subject ?? null,
+          track: product.course.track ?? null,
+        },
+      },
       teacher: { id: teacher.id, name: teacher.name },
       ...(student.name ? { student: { id: student.id, name: student.name, phone: student.phone ?? null } } : {}),
     };
@@ -335,7 +364,10 @@ export const cancelOrder = async (req, res, next) => {
       where: { id: orderId, studentId: req.authUser.id, status: { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] } },
       data: { status: orderStatuses.CANCELLED },
     });
-    if (update.count) await transaction.payment.updateMany({ where: { orderId, status: "submitted" }, data: { status: "rejected" } });
+    if (update.count) {
+      await transaction.payment.updateMany({ where: { orderId, status: "submitted" }, data: { status: "rejected" } });
+      await transaction.orderNotification?.updateMany?.({ where: { orderId, readAt: null }, data: { readAt: new Date() } });
+    }
     return update;
   });
   if (!cancelled.count) return next(new AppError(messages.payment.orderNotPayable, 409, "ORDER_NOT_CANCELLABLE"));
@@ -379,11 +411,16 @@ const buildOrdersWhere = (query, authUser, now) => {
     where.expiresAt = { gt: now, lte: new Date(now.getTime() + 6 * 3600 * 1000) };
   }
   if (q && authUser.roles !== roles.STUDENT) {
+    const latinDigitsQuery = String(q).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).trim();
+    const normalizedPhoneQuery = normalizePhone(latinDigitsQuery);
     where.OR = [
-      { referenceNumber: { contains: q, mode: "insensitive" } },
+      { referenceNumber: { contains: latinDigitsQuery, mode: "insensitive" } },
       { productName: { contains: q, mode: "insensitive" } },
       { student: { is: { name: { contains: q, mode: "insensitive" } } } },
-      { student: { is: { phone: { contains: q, mode: "insensitive" } } } },
+      { student: { is: { phone: { contains: latinDigitsQuery, mode: "insensitive" } } } },
+      ...(normalizedPhoneQuery && normalizedPhoneQuery !== latinDigitsQuery
+        ? [{ student: { is: { phone: { contains: normalizedPhoneQuery, mode: "insensitive" } } } }]
+        : []),
       { teacher: { is: { name: { contains: q, mode: "insensitive" } } } },
     ];
   }

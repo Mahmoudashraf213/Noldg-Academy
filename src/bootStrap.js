@@ -2,10 +2,10 @@ import cors from "cors";
 import { cleanupRequestUploads } from "./middleware/upload-cleanup.js";
 import { asyncHandler } from "./middleware/asyncHandler.js";
 import { handleBunnyWebhook } from "./modules/lesson/lesson.controller.js";
-import { rateLimit } from "./middleware/rate-limit.js";
+import { memoryRateLimit } from "./middleware/rate-limit.js";
 import { globalErrorHandling } from "./utils/appError.js";
 import { myLearningRouter, playbackRouter } from "./modules/learning/learning.router.js";
-import { flushPendingPushDispatches, runWithPushContext } from "./modules/notification/push.provider.js";
+import { flushPendingPushDispatches, hasPendingPushWork, runWithPushContext } from "./modules/notification/push.provider.js";
 import { processNotificationFanout } from "./modules/notification/notification.utils.js";
 import adminRouter from "./modules/admin/admin.router.js";
 import {
@@ -60,7 +60,7 @@ export const bootStrap = (app, express) => {
       const originalJson = res.json.bind(res);
       let flushed = false;
       res.json = (body) => {
-        if (flushed || res.statusCode < 200 || res.statusCode >= 400) {
+        if (flushed || res.statusCode < 200 || res.statusCode >= 400 || !hasPendingPushWork()) {
           return originalJson(body);
         }
         flushed = true;
@@ -84,7 +84,7 @@ export const bootStrap = (app, express) => {
   };
   app.use(cors(corsOptions));
   // routes
-  const apiRateLimit = rateLimit({ scope: "api-ip", limit: 1000, windowMs: 60000 });
+  const apiRateLimit = memoryRateLimit({ scope: "api-ip", limit: 1000, windowMs: 60000 });
   app.use("/api", (req, res, next) => req.path.startsWith("/jobs/") || req.path.startsWith("/webhooks/") ? next() : apiRateLimit(req, res, next));
   app.post("/api/webhooks/bunny", asyncHandler(handleBunnyWebhook));
   app.use("/api/auth", authRouter);

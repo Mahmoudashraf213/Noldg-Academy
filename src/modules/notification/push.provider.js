@@ -219,6 +219,12 @@ export const sendPushToUsers = async (
 export const runWithPushContext = (fn) =>
   pushContextStorage.run({ pushes: [], hasCourseFanout: false }, fn);
 
+export const hasPendingPushWork = () => {
+  const ctx = pushContextStorage.getStore();
+  if (!ctx) return false;
+  return Boolean(ctx.hasCourseFanout || (isPushConfigured() && ctx.pushes.length > 0));
+};
+
 export const markCourseFanoutQueued = () => {
   const ctx = pushContextStorage.getStore();
   if (ctx) ctx.hasCourseFanout = true;

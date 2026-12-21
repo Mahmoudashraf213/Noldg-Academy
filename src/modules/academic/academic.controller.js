@@ -46,6 +46,7 @@ export const getPublicAcademicCatalog = async (req, res) => {
       }
     }
   }
+  res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=600");
   return res.status(200).json({
     systems: Object.values(academicSystems).map(toTargetSystem),
     tracks: tracks.map(({ trackSubjects, system, stage, ...track }) => ({

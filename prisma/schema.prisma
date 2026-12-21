@@ -22,6 +22,8 @@ model User {
   activeDeviceId          String?   @db.VarChar(255)
   activeSessionExpiresAt  DateTime? @db.Timestamptz(3)
   trackId                 String?  @db.VarChar(24)
+  trackChangedAt          DateTime? @db.Timestamptz(3)
+  profileImage            Json?
   roles                   String    @default("student") @db.VarChar(32)
   createdAt               DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime  @updatedAt @db.Timestamptz(3)
@@ -62,6 +64,8 @@ model User {
 
   @@index([name])
   @@index([status, deletionScheduledFor])
+  @@index([trackId])
+  @@index([roles, status])
   @@map("users")
 }
 
@@ -422,6 +426,7 @@ model ProductAccess {
 
   @@unique([studentId, productId])
   @@index([productId])
+  @@index([confirmedBy])
   @@map("product_accesses")
 }
 
@@ -706,6 +711,7 @@ model Assessment {
   @@index([teacherId, createdAt(sort: Desc)])
   @@index([courseId, status])
   @@index([status, closesAt])
+  @@index([lessonId])
   @@map("assessments")
 }
 

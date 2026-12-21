@@ -18,7 +18,11 @@ import {
   TrackSubject,
   User,
 } from "../../../db/index.js";
-import cloudinary, { deleteCloudImage } from "../../utils/cloud.js";
+import {
+  deleteCloudImage,
+  optimizeCloudinaryImageUrl,
+  uploadCompressedProfileImage,
+} from "../../utils/cloud.js";
 import { deleteFile } from "../../utils/file-functions.js";
 import { queueMediaCleanup } from "../../utils/media-cleanup.js";
 import { syncTeacherCourses } from "../course/course.utils.js";
@@ -44,7 +48,7 @@ const computeLessonAvailability = (lesson, now) => {
 
 const buildTeacherBrowseMetrics = async (teacherIds, effectiveTrackId, subjectId, now) => {
   const metrics = new Map(
-    teacherIds.map((id) => [id, { startingPrice: null, hasFreeLessons: false }])
+    teacherIds.map((id) => [id, { startingPrice: null, hasFreeLessons: false, coursesCount: 0 }])
   );
   if (!teacherIds.length || !prisma?.course?.findMany) return metrics;
   const courses = await prisma.course.findMany({
@@ -73,6 +77,7 @@ const buildTeacherBrowseMetrics = async (teacherIds, effectiveTrackId, subjectId
   for (const course of courses) {
     const entry = metrics.get(course.teacherId);
     if (!entry) continue;
+    entry.coursesCount += 1;
     if (
       course.lessons.some(
         (lesson) => lesson.isFree && computeLessonAvailability(lesson, now) !== "ended"
@@ -93,18 +98,10 @@ const buildTeacherBrowseMetrics = async (teacherIds, effectiveTrackId, subjectId
   return metrics;
 };
 
-// Upload a temporary teacher image to Cloudinary and remove its local copy.
+// Upload a compressed teacher image to Cloudinary and remove its local copy.
 const uploadTeacherImage = async (file) => {
   try {
-    const uploadedImage = await cloudinary.uploader.upload(file.path, {
-      folder: "noldg_academy/teachers",
-      timeout: 30000,
-    });
-
-    return {
-      url: uploadedImage.secure_url,
-      publicId: uploadedImage.public_id,
-    };
+    return await uploadCompressedProfileImage(file.path, "noldg_academy/teachers");
   } finally {
     deleteFile(file.path);
   }
@@ -718,7 +715,7 @@ export const getPublicTeachers = async (req, res) => {
     const summary = ratings.get(user.id);
     const ratingCount = summary?._count._all ?? 0;
     const ratingAverage = ratingCount >= 3 ? Number(summary._avg.stars.toFixed(2)) : null;
-    const metric = metrics.get(user.id) ?? { startingPrice: null, hasFreeLessons: false };
+    const metric = metrics.get(user.id) ?? { startingPrice: null, hasFreeLessons: false, coursesCount: 0 };
     const subjects = [
       ...new Map(
         (formatted.offerings || [])
@@ -726,13 +723,16 @@ export const getPublicTeachers = async (req, res) => {
           .map(({ subjectId: sub }) => [sub.id, { id: sub.id, name: sub.name }])
       ).values(),
     ];
+    const coursesCount = metric.coursesCount || (formatted.offerings || []).length;
     const createdAtIso = (profile.createdAt ? new Date(profile.createdAt) : now).toISOString();
+    const optimizedPhotoUrl = optimizeCloudinaryImageUrl(profile.profileImage?.url) ?? null;
     const item = {
       id: user.id,
       name: user.name,
-      photoUrl: profile.profileImage?.url ?? null,
+      photoUrl: optimizedPhotoUrl,
       bioExcerpt: (profile.bio || "").slice(0, 180),
       subjects,
+      coursesCount,
       ratingCount,
       ratingAverage,
       startingPrice: metric.startingPrice,
@@ -742,6 +742,7 @@ export const getPublicTeachers = async (req, res) => {
     return {
       raw: {
         ...formatted,
+        coursesCount,
         ratingCount,
         ratingAverage,
         startingPrice: metric.startingPrice,
@@ -900,6 +901,38 @@ export const getPublicTeacherProfile = async (req, res, next) => {
       : null,
   ]);
 
+  const allProductIds = rawCourses.flatMap((course) => (course.products || []).map((p) => p.id));
+  const [studentAccesses, studentOpenOrders] =
+    req.authUser?.roles === roles.STUDENT && allProductIds.length > 0
+      ? await Promise.all([
+          prisma?.productAccess?.findMany
+            ? prisma.productAccess.findMany({
+                where: { studentId: req.authUser.id, productId: { in: allProductIds } },
+                select: { productId: true },
+              })
+            : [],
+          prisma?.order?.findMany
+            ? prisma.order.findMany({
+                where: {
+                  studentId: req.authUser.id,
+                  productId: { in: allProductIds },
+                  status: { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] },
+                  OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+                },
+                orderBy: { createdAt: "desc" },
+                select: { id: true, productId: true },
+              })
+            : [],
+        ])
+      : [[], []];
+  const ownedProductIds = new Set(studentAccesses.map((row) => row.productId));
+  const openOrderIdByProductId = new Map();
+  for (const row of studentOpenOrders) {
+    if (!openOrderIdByProductId.has(row.productId)) {
+      openOrderIdByProductId.set(row.productId, row.id);
+    }
+  }
+
   let startingPrice = null;
   let hasFreeLessons = false;
   const courses = [];
@@ -926,11 +959,15 @@ export const getPublicTeacherProfile = async (req, res, next) => {
       if (pricing.isPurchasable && (startingPrice === null || priceNow < startingPrice)) {
         startingPrice = priceNow;
       }
+      const owned = ownedProductIds.has(product.id);
+      const openOrderId = openOrderIdByProductId.get(product.id) ?? null;
       products.push({
         id: product.id,
         name: product.name,
         kind: product.type === productTypes.LESSON ? "lesson" : "bundle",
         ...(product.lessonId ? { lessonId: product.lessonId } : {}),
+        owned,
+        ...(openOrderId ? { openOrderId } : {}),
         pricing: {
           priceNow,
           announcedCount: pricing.announcedLessonCount,
@@ -973,7 +1010,7 @@ export const getPublicTeacherProfile = async (req, res, next) => {
     success: true,
     id: user.id,
     name: user.name,
-    photoUrl: profile.profileImage?.url ?? null,
+    photoUrl: optimizeCloudinaryImageUrl(profile.profileImage?.url) ?? null,
     bio: profile.bio || "",
     bioExcerpt: (profile.bio || "").slice(0, 180),
     subjects,

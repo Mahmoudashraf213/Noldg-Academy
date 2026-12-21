@@ -650,3 +650,91 @@ export const handleBunnyWebhook = async (req, res, next) => {
   });
   return res.status(200).json({ received: true, matched: true, status: synced.status });
 };
+
+// Permanently delete a teacher-owned lesson only when it has zero purchases, grants, bundle links, attempts, or dependent prerequisites.
+export const deleteLesson = async (req, res, next) => {
+  const lesson = await getTeacherLesson(req.authUser.id, req.validatedParams.lessonId, next);
+  if (!lesson) return;
+
+  await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT "id" FROM "lessons" WHERE "id" = ${lesson.id} FOR UPDATE`;
+    const current = await transaction.lesson.findUnique({ where: { id: lesson.id } });
+    if (!current) {
+      throw new AppError(messages.lesson.notFound, 404, "NOT_FOUND");
+    }
+
+    const singleProduct = await transaction.product.findUnique({
+      where: { lessonId: lesson.id },
+      select: { id: true },
+    });
+
+    const [
+      bundleLinkCount,
+      directAccessCount,
+      directOrderCount,
+      prerequisiteDepCount,
+      linkedAssessments,
+    ] = await Promise.all([
+      transaction.productLesson.count({ where: { lessonId: lesson.id } }),
+      singleProduct
+        ? transaction.productAccess.count({ where: { productId: singleProduct.id } })
+        : 0,
+      singleProduct
+        ? transaction.order.count({ where: { productId: singleProduct.id } })
+        : 0,
+      transaction.lesson.count({ where: { prerequisiteLessonId: lesson.id } }),
+      transaction.assessment.findMany({
+        where: { OR: [{ lessonId: lesson.id }, { watchLessonId: lesson.id }] },
+        select: { id: true, status: true, _count: { select: { attempts: true } } },
+      }),
+    ]);
+
+    const hasAssessmentAttempts = linkedAssessments.some((item) => (item._count?.attempts ?? 0) > 0);
+    if (
+      bundleLinkCount > 0 ||
+      directAccessCount > 0 ||
+      directOrderCount > 0 ||
+      prerequisiteDepCount > 0 ||
+      hasAssessmentAttempts
+    ) {
+      throw new AppError(messages.lesson.deleteHasDependencies, 409, "LESSON_HAS_DEPENDENCIES", {
+        canArchive: current.status !== lessonStatuses.ARCHIVED,
+      });
+    }
+
+    if (linkedAssessments.length > 0) {
+      await transaction.assessment.deleteMany({
+        where: { id: { in: linkedAssessments.map((item) => item.id) } },
+      });
+    }
+    if (singleProduct) {
+      await transaction.product.delete({ where: { id: singleProduct.id } });
+    }
+    await transaction.lesson.delete({ where: { id: lesson.id } });
+
+    if (current.video?.publicId) {
+      await queueMediaCleanup(current.video, "video", true, transaction);
+    }
+    for (const attachment of Array.isArray(current.attachments) ? current.attachments : []) {
+      if (attachment?.publicId) {
+        await queueMediaCleanup(attachment, "raw", true, transaction);
+      }
+    }
+    await transaction.auditLog?.create?.({
+      data: {
+        actorId: req.authUser.id,
+        action: "lesson_deleted",
+        entityType: "lesson",
+        entityId: lesson.id,
+        details: { courseId: lesson.courseId, title: current.title, status: current.status },
+      },
+    });
+  });
+
+  return res.status(200).json({
+    message: messages.lesson.deleted,
+    success: true,
+    deleted: true,
+    id: lesson.id,
+  });
+};

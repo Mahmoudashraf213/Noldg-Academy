@@ -9,6 +9,14 @@ import {
 } from "./published-release.utils.js";
 
 const DEFAULT_WHATSAPP_NUMBER = "+201000000000";
+const PUBLIC_SETTINGS_CACHE_TTL_MS = 60_000;
+let cachedPublicSettingsPayload = null;
+let cachedPublicSettingsExpiresAt = 0;
+
+export const clearPublicSettingsCache = () => {
+  cachedPublicSettingsPayload = null;
+  cachedPublicSettingsExpiresAt = 0;
+};
 const DEFAULT_TRANSFER_INSTRUCTIONS = {
   ar: "يرجى التحويل وإرسال صورة الإيصال عبر واتساب الدعم.",
   en: "Please transfer the amount and send the receipt screenshot via WhatsApp support.",
@@ -117,6 +125,11 @@ export const resolveMobileAppPolicy = (saved, publishedRelease = null) => {
 
 // Reuse the platform singleton without exposing commission or infrastructure settings.
 export const getSettings = async (req, res) => {
+  const useCache = process.env.NODE_ENV === "production";
+  if (useCache && cachedPublicSettingsPayload && Date.now() < cachedPublicSettingsExpiresAt) {
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
+    return res.status(200).json(cachedPublicSettingsPayload);
+  }
   const [settings, publishedRelease] = await Promise.all([
     prisma.platformSettings.upsert({
       where: { settingsKey: "platform" },
@@ -127,7 +140,7 @@ export const getSettings = async (req, res) => {
     resolvePublishedAndroidRelease(),
   ]);
   const transferInstructions = normalizeTransferInstructions(settings);
-  return res.status(200).json({
+  const payload = {
     message: messages.settings.fetchedSuccessfully,
     success: true,
     data: {
@@ -137,7 +150,13 @@ export const getSettings = async (req, res) => {
       supportWhatsappNumber: settings.supportPhone || DEFAULT_WHATSAPP_NUMBER,
       mobileApp: resolveMobileAppPolicy(settings, publishedRelease),
     },
-  });
+  };
+  if (useCache) {
+    cachedPublicSettingsPayload = payload;
+    cachedPublicSettingsExpiresAt = Date.now() + PUBLIC_SETTINGS_CACHE_TTL_MS;
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
+  }
+  return res.status(200).json(payload);
 };
 
 // PATCH /api/settings (legacy compatibility).
@@ -172,6 +191,7 @@ export const updateSettings = async (req, res) => {
     }, transaction);
     return Object.fromEntries(Object.keys(adminSettingsSelect).map((key) => [key, saved[key]]));
   }, { maxWait: 15000, timeout: 60000 });
+  clearPublicSettingsCache();
   return res.status(200).json({ message: messages.settings.updated, success: true, data: settings });
 };
 
@@ -325,5 +345,6 @@ export const patchTargetAdminSettings = async (req, res, next) => {
     return afterAll;
   }, { maxWait: 15000, timeout: 60000 });
 
+  clearPublicSettingsCache();
   return res.status(200).json(formatted);
 };
