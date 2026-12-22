@@ -20,6 +20,7 @@ import {
   getCourseEnrolledStudentIds,
   getPlatformQuizThreshold,
   hasAssessmentEntitlement,
+  loadStudentEntitlementCourseSet,
   snapshotAssessmentQuestions,
   validateAssessmentSettings,
 } from "./assessment.utils.js";
@@ -28,7 +29,6 @@ import {
   finalizeAttempt,
   formatTeacherAttemptDetail,
   formatTeacherAttemptSummary,
-  toPublicSubmitReason,
 } from "../attempt/attempt.utils.js";
 
 const normalizeAssessmentBody = async (body, transaction, existing = null) => {
@@ -252,7 +252,7 @@ export const publishAssessment = async (req, res) => {
         {
           courseId: existing.courseId,
           lessonId: existing.lessonId,
-          packagesOnly: existing.type === assessmentTypes.EXAM,
+          packagesOnly: false,
           isFree: existing.type !== assessmentTypes.EXAM && Boolean(lesson?.isFree),
           type: "assessment_published",
           title: `New ${existing.type}`,
@@ -296,7 +296,7 @@ export const closeAssessment = async (req, res) => {
         {
           courseId: existing.courseId,
           lessonId: existing.lessonId,
-          packagesOnly: existing.type === assessmentTypes.EXAM,
+          packagesOnly: false,
           isFree: existing.type !== assessmentTypes.EXAM && Boolean(lesson?.isFree),
           type: "assessment_closed",
           title: "Assessment closed",
@@ -410,6 +410,52 @@ export const getCourseAssessments = async (req, res, next) => {
   if (!course) return next(new AppError(messages.course.notFound, 404, "NOT_FOUND"));
   const student = req.authUser.roles === roles.STUDENT;
   if (!student) await assertAssessmentManager(req.authUser, course.teacherId);
+  const query = req.validatedQuery ?? {};
+  const rawQuery = req.query ?? {};
+  const wantsTeacherPagination =
+    !student &&
+    Boolean(
+      rawQuery.page !== undefined ||
+      rawQuery.pageSize !== undefined ||
+      rawQuery.limit !== undefined ||
+      query.type ||
+      query.status ||
+      query.q
+    );
+
+  if (wantsTeacherPagination) {
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? query.limit ?? 20;
+    const where = {
+      courseId: course.id,
+      ...(query.type && { type: query.type }),
+      ...(query.status && { status: query.status }),
+      ...(query.q && { title: { contains: query.q, mode: "insensitive" } }),
+    };
+    const [assessments, total] = await Promise.all([
+      Assessment.findMany({
+        where,
+        include: assessmentDetailInclude,
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      Assessment.count({ where }),
+    ]);
+    const items = assessments.map(formatTeacherAssessment);
+    return res.status(200).json({
+      message: messages.assessment.fetchedSuccessfully,
+      success: true,
+      items,
+      page,
+      pageSize,
+      total,
+      count: total,
+      data: items,
+      pagination: { page, limit: pageSize, total, pages: Math.ceil(total / pageSize) },
+    });
+  }
+
   const assessments = await Assessment.findMany({
     where: {
       courseId: course.id,
@@ -418,15 +464,18 @@ export const getCourseAssessments = async (req, res, next) => {
     include: assessmentDetailInclude,
     orderBy: { createdAt: "desc" },
   });
-  const visible = student
-    ? (
-        await Promise.all(
-          assessments.map(async (assessment) =>
-            (await hasAssessmentEntitlement(req.authUser.id, assessment)) ? assessment : null
-          )
-        )
-      ).filter(Boolean)
-    : assessments;
+  let visible = assessments;
+  if (student) {
+    const accessibleCourseIds = await loadStudentEntitlementCourseSet(req.authUser.id, [course.id]);
+    const checked = await Promise.all(
+      assessments.map(async (assessment) =>
+        (await hasAssessmentEntitlement(req.authUser.id, assessment, prisma, new Date(), accessibleCourseIds))
+          ? assessment
+          : null
+      )
+    );
+    visible = checked.filter(Boolean);
+  }
   const items = visible.map((assessment) => formatAssessment(assessment, student));
   return res.status(200).json({
     message: messages.assessment.fetchedSuccessfully,
@@ -456,7 +505,7 @@ export const getCourseAssessmentStudents = async (req, res, next) => {
   return res.status(200).json({ items: students });
 };
 
-// GET /api/assessments/:assessmentId/attempts (teacher results list + server-computed summary)
+// GET /api/assessments/:assessmentId/attempts (SQL-filtered, paginated teacher results + DB-aggregated summary)
 export const getAssessmentAttempts = async (req, res, next) => {
   const { assessmentId } = req.validatedParams;
   const { page, q, suspicious } = req.validatedQuery;
@@ -467,56 +516,65 @@ export const getAssessmentAttempts = async (req, res, next) => {
   if (!assessment) return next(new AppError(messages.assessment.notExist, 404, "NOT_FOUND"));
   await assertAssessmentManager(req.authUser, assessment.teacherId);
 
-  const allAttempts = await prisma.assessmentAttempt.findMany({
-    where: { assessmentId },
+  // Only inspect & finalize still-open attempts instead of pulling all historical attempts into memory.
+  const openAttempts = await prisma.assessmentAttempt.findMany({
+    where: { assessmentId, status: attemptStatuses.IN_PROGRESS },
     include: attemptInclude,
-    orderBy: [{ startedAt: "desc" }, { id: "desc" }],
   });
-
-  const resolved = [];
-  for (const attempt of allAttempts) {
-    if (attempt.status === attemptStatuses.IN_PROGRESS) {
-      const updated = await prisma.$transaction(
-        (tx) => finalizeAttempt(attempt, tx, now),
-        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30000 }
-      );
-      resolved.push(updated);
-    } else {
-      resolved.push(attempt);
-    }
+  for (const attempt of openAttempts) {
+    await prisma.$transaction(
+      (tx) => finalizeAttempt(attempt, tx, now),
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30000 }
+    );
   }
 
-  const gradedScores = resolved
-    .map((a) => a.score)
-    .filter((score) => typeof score === "number");
-  const averageScore =
-    gradedScores.length > 0
-      ? Number((gradedScores.reduce((sum, s) => sum + s, 0) / gradedScores.length).toFixed(2))
-      : null;
-  let manualCount = 0;
-  let autoCount = 0;
-  let suspiciousCount = 0;
-  for (const attempt of resolved) {
-    const reason = toPublicSubmitReason(attempt.submissionReason);
-    if (reason === "manual") manualCount += 1;
-    else if (reason === "auto") autoCount += 1;
-    if (attempt.suspicious) suspiciousCount += 1;
-  }
+  const trimmedQ = q ? q.trim() : "";
+  const filteredWhere = {
+    assessmentId,
+    ...(suspicious !== undefined ? { suspicious } : {}),
+    ...(trimmedQ ? { student: { is: { name: { contains: trimmedQ, mode: "insensitive" } } } } : {}),
+  };
 
-  const normalizedQ = q ? q.trim().toLowerCase() : "";
-  const filtered = resolved.filter((attempt) => {
-    if (suspicious !== undefined && Boolean(attempt.suspicious) !== suspicious) return false;
-    if (normalizedQ && !(attempt.student?.name ?? "").toLowerCase().includes(normalizedQ)) return false;
-    return true;
-  });
+  const [pagedRows, total, scoreAgg, manualCount, autoCount, suspiciousCount] = await Promise.all([
+    prisma.assessmentAttempt.findMany({
+      where: filteredWhere,
+      select: {
+        id: true,
+        studentId: true,
+        student: { select: { id: true, name: true } },
+        score: true,
+        totalPoints: true,
+        startedAt: true,
+        submittedAt: true,
+        submissionReason: true,
+        tabLeaves: true,
+        suspicious: true,
+      },
+      orderBy: [{ startedAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    prisma.assessmentAttempt.count({ where: filteredWhere }),
+    prisma.assessmentAttempt.aggregate({
+      where: { assessmentId, score: { not: null } },
+      _avg: { score: true },
+    }),
+    prisma.assessmentAttempt.count({ where: { assessmentId, submissionReason: "manual" } }),
+    prisma.assessmentAttempt.count({
+      where: {
+        assessmentId,
+        submissionReason: { not: null },
+        NOT: { submissionReason: "manual" },
+      },
+    }),
+    prisma.assessmentAttempt.count({ where: { assessmentId, suspicious: true } }),
+  ]);
 
-  const total = filtered.length;
-  const items = filtered
-    .slice((page - 1) * pageSize, page * pageSize)
-    .map(formatTeacherAttemptSummary);
+  const rawAvg = scoreAgg?._avg?.score;
+  const averageScore = typeof rawAvg === "number" ? Number(rawAvg.toFixed(2)) : null;
 
   return res.status(200).json({
-    items,
+    items: pagedRows.map(formatTeacherAttemptSummary),
     page,
     pageSize,
     total,

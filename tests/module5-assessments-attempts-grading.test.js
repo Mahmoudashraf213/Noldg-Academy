@@ -11,9 +11,11 @@ import {
 import {
   archiveAssessment,
   createAssessment,
+  getAssessmentAttempts,
   getCourseAssessmentStudents,
   updateAssessment,
 } from "../src/modules/assessment/assessment.controller.js";
+import { hasAssessmentEntitlement, loadStudentEntitlementCourseSet } from "../src/modules/assessment/assessment.utils.js";
 import {
   buildFrozenAttemptQuestions,
   formatStudentAttemptDetail,
@@ -456,4 +458,98 @@ test("saveAttemptAnswers is idempotent on duplicate sequence, rejects gaps with 
   );
   assert.equal(autoRes.autoSubmitted, true);
   assert.equal(finalReason, "auto_tab_leaves");
+});
+
+test("course exams allow any enrolled course student (lesson or package) and support batched entitlement sets", async () => {
+  let seenWhere;
+  const fakeTx = {
+    productAccess: {
+      findFirst: async ({ where }) => {
+        seenWhere = where;
+        return { id: "pa1" };
+      },
+      findMany: async () => [{ product: { courseId: "crs1" } }],
+    },
+  };
+  const exam = { id: "ex1", type: "exam", courseId: "crs1", targetMode: "all_course_students" };
+  const allowed = await hasAssessmentEntitlement("stu1", exam, fakeTx);
+  assert.equal(allowed, true);
+  assert.equal(seenWhere.product.is.type, undefined);
+
+  const courseSet = await loadStudentEntitlementCourseSet("stu1", ["crs1", "crs2"], fakeTx);
+  assert.equal(await hasAssessmentEntitlement("stu1", exam, fakeTx, new Date(), courseSet), true);
+  assert.equal(
+    await hasAssessmentEntitlement("stu1", { ...exam, courseId: "crs2" }, fakeTx, new Date(), courseSet),
+    false
+  );
+});
+
+test("getAssessmentAttempts filters, paginates, and aggregates in SQL without loading graded attempts into memory", async () => {
+  const originals = [
+    prisma.assessment.findUnique,
+    prisma.teacherProfile.findFirst,
+    prisma.assessmentAttempt.findMany,
+    prisma.assessmentAttempt.count,
+    prisma.assessmentAttempt.aggregate,
+  ];
+  const findManyCalls = [];
+  try {
+    prisma.assessment.findUnique = async () => ({ id: "ass1", teacherId: "tch1" });
+    prisma.teacherProfile.findFirst = async () => ({ id: "tp1" });
+    prisma.assessmentAttempt.findMany = async (args) => {
+      findManyCalls.push(args);
+      if (args.where?.status === "in_progress") return [];
+      return [
+        {
+          id: "att1",
+          studentId: "stu1",
+          student: { id: "stu1", name: "Omar" },
+          score: 8,
+          totalPoints: 10,
+          startedAt: new Date("2026-12-20T10:00:00.000Z"),
+          submittedAt: new Date("2026-12-20T10:25:00.000Z"),
+          submissionReason: "manual",
+          tabLeaves: 1,
+          suspicious: true,
+        },
+      ];
+    };
+    let countCall = 0;
+    prisma.assessmentAttempt.count = async () => {
+      countCall += 1;
+      return countCall === 1 ? 1 : countCall === 2 ? 3 : countCall === 3 ? 2 : 1;
+    };
+    prisma.assessmentAttempt.aggregate = async () => ({ _avg: { score: 8.5 } });
+
+    const res = makeRes();
+    await getAssessmentAttempts(
+      {
+        authUser: { id: "tch1", roles: "teacher" },
+        validatedParams: { assessmentId: "ass1" },
+        validatedQuery: { page: 1, pageSize: 10, q: "Omar", suspicious: true },
+      },
+      res,
+      nextThrow
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.total, 1);
+    assert.equal(res.body.items[0].student.name, "Omar");
+    assert.deepEqual(res.body.summary, {
+      averageScore: 8.5,
+      manualCount: 3,
+      autoCount: 2,
+      suspiciousCount: 1,
+    });
+    assert.equal(findManyCalls[0].where.status, "in_progress");
+    assert.equal(findManyCalls[1].take, 10);
+    assert.equal(findManyCalls[1].where.suspicious, true);
+  } finally {
+    [
+      prisma.assessment.findUnique,
+      prisma.teacherProfile.findFirst,
+      prisma.assessmentAttempt.findMany,
+      prisma.assessmentAttempt.count,
+      prisma.assessmentAttempt.aggregate,
+    ] = originals;
+  }
 });

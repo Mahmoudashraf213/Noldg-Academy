@@ -7,7 +7,6 @@ import {
   assessmentStatuses,
   assessmentTargetModes,
   assessmentTypes,
-  productTypes,
   questionStatuses,
   roles,
   teacherApprovalStatuses,
@@ -143,31 +142,39 @@ export const validateAssessmentSettings = async (settings, transaction, poolSize
   }
 };
 
-// A package grant counts as package access; homework without a lesson checks any course product access.
-export const hasAssessmentEntitlement = async (studentId, assessment, transaction = prisma, now = new Date()) => {
+// Any active course product access (single lesson or package) grants course exam & course-wide homework entitlement.
+export const loadStudentEntitlementCourseSet = async (studentId, courseIds, transaction = prisma) => {
+  const uniqueIds = [...new Set((courseIds ?? []).filter(Boolean))];
+  if (uniqueIds.length === 0) return new Set();
+  const rows = await transaction.productAccess.findMany({
+    where: { studentId, product: { is: { courseId: { in: uniqueIds } } } },
+    select: { product: { select: { courseId: true } } },
+  });
+  return new Set(rows.map((row) => row.product?.courseId).filter(Boolean));
+};
+
+export const hasAssessmentEntitlement = async (
+  studentId,
+  assessment,
+  transaction = prisma,
+  now = new Date(),
+  accessibleCourseIds = null
+) => {
   if (assessment.type === assessmentTypes.EXAM) {
-    if (
-      assessment.targetMode === assessmentTargetModes.SELECTED_STUDENTS &&
-      isStudentTargeted(studentId, assessment)
-    ) {
-      return Boolean(
-        await transaction.productAccess.findFirst({
-          where: { studentId, product: { is: { courseId: assessment.courseId } } },
-          select: { id: true },
-        })
-      );
-    }
+    if (accessibleCourseIds) return accessibleCourseIds.has(assessment.courseId);
     return Boolean(
       await transaction.productAccess.findFirst({
-        where: { studentId, product: { is: { courseId: assessment.courseId, type: productTypes.PACKAGE } } },
+        where: { studentId, product: { is: { courseId: assessment.courseId } } },
         select: { id: true },
       })
     );
   }
   if (assessment.lessonId) {
-    const lesson = await transaction.lesson.findUnique({ where: { id: assessment.lessonId } });
+    const lesson =
+      assessment.lesson ?? (await transaction.lesson.findUnique({ where: { id: assessment.lessonId } }));
     return lesson ? hasLessonAccess(studentId, lesson, now, transaction) : false;
   }
+  if (accessibleCourseIds) return accessibleCourseIds.has(assessment.courseId);
   return Boolean(
     await transaction.productAccess.findFirst({
       where: { studentId, product: { is: { courseId: assessment.courseId } } },

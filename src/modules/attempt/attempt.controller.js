@@ -16,6 +16,7 @@ import {
   hasAssessmentEntitlement,
   isResultsVisibleForAttempt,
   isStudentTargeted,
+  loadStudentEntitlementCourseSet,
 } from "../assessment/assessment.utils.js";
 import { getWatchRequirement } from "../learning/learning.utils.js";
 import {
@@ -142,6 +143,7 @@ export const getMyAssessments = async (req, res, next) => {
   const assessments = await prisma.assessment.findMany({
     where,
     include: {
+      lesson: true,
       course: {
         select: {
           id: true,
@@ -160,10 +162,17 @@ export const getMyAssessments = async (req, res, next) => {
     orderBy: [{ opensAt: "asc" }, { createdAt: "desc" }],
   });
 
+  // Single batched course-access query replaces N+1 entitlement checks across all assessments.
+  const accessibleCourseIds = await loadStudentEntitlementCourseSet(
+    req.authUser.id,
+    assessments.map((item) => item.courseId),
+    prisma
+  );
+
   const visibleItems = [];
   for (const assessment of assessments) {
     if (!isStudentTargeted(req.authUser.id, assessment)) continue;
-    if (!(await hasAssessmentEntitlement(req.authUser.id, assessment, prisma, now))) continue;
+    if (!(await hasAssessmentEntitlement(req.authUser.id, assessment, prisma, now, accessibleCourseIds))) continue;
     const finalizedAttempts = [];
     for (const attempt of assessment.attempts) {
       if (attempt.status === attemptStatuses.IN_PROGRESS) {

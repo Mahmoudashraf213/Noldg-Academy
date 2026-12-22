@@ -65,6 +65,7 @@ assessmentRouter.get(
   isAuthenticated(),
   canView,
   isValid(assessmentCourseParamsSchema, "params"),
+  isValid(getAssessmentsSchema, "query"),
   asyncHandler(getCourseAssessments)
 );
 assessmentRouter.get(

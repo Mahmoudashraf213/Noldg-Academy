@@ -421,6 +421,10 @@ const buildOrdersWhere = (query, authUser, now) => {
       ...(normalizedPhoneQuery && normalizedPhoneQuery !== latinDigitsQuery
         ? [{ student: { is: { phone: { contains: normalizedPhoneQuery, mode: "insensitive" } } } }]
         : []),
+      { payment: { is: { notes: { contains: latinDigitsQuery, mode: "insensitive" } } } },
+      ...(normalizedPhoneQuery && normalizedPhoneQuery !== latinDigitsQuery
+        ? [{ payment: { is: { notes: { contains: normalizedPhoneQuery, mode: "insensitive" } } } }]
+        : []),
       { teacher: { is: { name: { contains: q, mode: "insensitive" } } } },
     ];
   }

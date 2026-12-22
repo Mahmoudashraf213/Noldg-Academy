@@ -470,7 +470,7 @@ export const cleanupExpiredAssessmentAttempts = async () => {
             {
               courseId: assessment.courseId,
               lessonId: assessment.lessonId,
-              packagesOnly: assessment.type === assessmentTypes.EXAM,
+              packagesOnly: false,
               isFree: assessment.type !== assessmentTypes.EXAM && Boolean(lesson?.isFree),
               type: "assessment_closed",
               title: "Assessment closed",
