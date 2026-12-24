@@ -1,11 +1,19 @@
 import { prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
-import { orderStatuses, roles } from "../../utils/constant/enum.js";
+import { orderStatuses, roles, teacherApprovalStatuses } from "../../utils/constant/enum.js";
+import { normalizePhone } from "../../utils/phone.js";
 import {
   listCairoDates,
   resolveCairoDateRange,
   toCairoDateString,
 } from "../../utils/cairo-date.js";
+
+const OBJECT_ID_PATTERN = /^[a-fA-F0-9]{24}$/;
+const toLatinDigits = (value) =>
+  String(value)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .trim();
 
 const round1 = (value) => Math.round(value * 10) / 10;
 const round2 = (value) => Math.round(value * 100) / 100;
@@ -196,12 +204,31 @@ export const getFinanceBreakdown = async (req, res) => {
 // GET /api/admin/finance/ledger (SUPER_ADMIN only — read-only append-only ledger projection).
 export const getFinanceLedger = async (req, res) => {
   const { from, to, teacherId, studentId, type, orderNumber, page, pageSize } = req.validatedQuery;
+  const studentSearch = typeof studentId === "string" ? studentId.trim() : "";
   const where = {
     type: "sale",
     ...(teacherId && { teacherId }),
-    ...(studentId && { studentId }),
     ...(orderNumber && { referenceNumber: { contains: orderNumber, mode: "insensitive" } }),
   };
+  if (studentSearch) {
+    if (OBJECT_ID_PATTERN.test(studentSearch)) {
+      where.studentId = studentSearch;
+    } else {
+      const latinDigits = toLatinDigits(studentSearch);
+      const normalizedPhone = normalizePhone(latinDigits);
+      where.student = {
+        is: {
+          OR: [
+            { name: { contains: studentSearch, mode: "insensitive" } },
+            { phone: { contains: latinDigits, mode: "insensitive" } },
+            ...(normalizedPhone && normalizedPhone !== latinDigits
+              ? [{ phone: { contains: normalizedPhone, mode: "insensitive" } }]
+              : []),
+          ],
+        },
+      };
+    }
+  }
   if (from || to) {
     const range = resolveCairoDateRange({
       from: from || "2000-01-01",
@@ -344,13 +371,17 @@ export const getTeacherEarnings = async (req, res, next) => {
     }),
     prisma.teacherProfile.findUnique({
       where: { userId: teacherId },
-      select: { commissionPercentage: true },
+      select: { approvalStatus: true, commissionPercentage: true },
     }),
     prisma.platformSettings.findUnique({
       where: { settingsKey: "platform" },
       select: { commissionPercentage: true },
     }),
   ]);
+
+  if (!profile || profile.approvalStatus !== teacherApprovalStatuses.APPROVED) {
+    return next(new AppError("Approved teacher account required", 403, "FORBIDDEN"));
+  }
 
   if (courseId && !teacherCourses.some((course) => course.id === courseId)) {
     return next(new AppError("Course not found", 404, "NOT_FOUND"));

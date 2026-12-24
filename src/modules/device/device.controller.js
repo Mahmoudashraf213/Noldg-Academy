@@ -199,6 +199,7 @@ export const listAdminDeviceChangeRequests = async (req, res) => {
   const { status, q } = req.validatedQuery;
   const where = {
     ...(status && { status }),
+    user: { is: { status: { notIn: [userStatuses.DELETED, userStatuses.PENDING_DELETION] } } },
     ...(q && {
       OR: [
         { newDeviceLabel: { contains: q, mode: "insensitive" } },

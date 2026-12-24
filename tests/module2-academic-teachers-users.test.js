@@ -14,6 +14,7 @@ import {
 import {
   getPublicTeacherProfile,
   getPublicTeachers,
+  getTeacherApplications,
   updateMyTeacherProfile,
 } from "../src/modules/teacher/teacher.controller.js";
 import {
@@ -366,41 +367,50 @@ test("admin student list/detail, createAdmin audit, and status update refresh-to
   ];
   const createdAt = new Date("2026-10-01T10:00:00.000Z");
   try {
-    // listAdminStudents
-    prisma.user.findMany = async () => [
-      {
-        id: "stu1",
-        name: "Mona",
-        phone: "01159597297",
-        parentPhone: null,
-        status: "active",
-        createdAt,
-        track: { id: "tr1", name: "1st Sec" },
-        _count: { devices: 1 },
-      },
-    ];
+    // listAdminStudents defaults to active/suspended only (excludes deleted & pending_deletion)
+    let capturedStudentListWhere;
+    prisma.user.findMany = async ({ where }) => {
+      capturedStudentListWhere = where;
+      return [
+        {
+          id: "stu1",
+          name: "Mona",
+          phone: "01159597297",
+          parentPhone: null,
+          status: "active",
+          createdAt,
+          track: { id: "tr1", name: "1st Sec" },
+          _count: { devices: 1 },
+        },
+      ];
+    };
     prisma.user.count = async () => 1;
     const listOut = await listAdminStudents({ validatedQuery: { page: 1, pageSize: 20 } }, makeRes());
+    assert.deepEqual(capturedStudentListWhere.status, { in: ["active", "suspended"] });
     assert.equal(listOut.items.length, 1);
     assert.equal(listOut.items[0].deviceCount, 1);
     assert.equal(listOut.items[0].track.name, "1st Sec");
     assert.equal("parentPhone" in listOut.items[0], false);
 
-    // getAdminStudentById
-    prisma.user.findFirst = async () => ({
-      id: "stu1",
-      name: "Mona",
-      phone: "01159597297",
-      parentPhone: "01159597298",
-      status: "active",
-      suspensionReason: null,
-      activeDeviceId: "hash1",
-      createdAt,
-      track: { id: "tr1", name: "1st Sec" },
-      devices: [
-        { id: "dev1", deviceId: "hash1", label: "Chrome on Windows", status: "active", createdAt, lastSeenAt: createdAt },
-      ],
-    });
+    // getAdminStudentById excludes deleted/pending_deletion accounts
+    let capturedStudentDetailWhere;
+    prisma.user.findFirst = async ({ where }) => {
+      capturedStudentDetailWhere = where;
+      return {
+        id: "stu1",
+        name: "Mona",
+        phone: "01159597297",
+        parentPhone: "01159597298",
+        status: "active",
+        suspensionReason: null,
+        activeDeviceId: "hash1",
+        createdAt,
+        track: { id: "tr1", name: "1st Sec" },
+        devices: [
+          { id: "dev1", deviceId: "hash1", label: "Chrome on Windows", status: "active", createdAt, lastSeenAt: createdAt },
+        ],
+      };
+    };
     prisma.order.groupBy = async () => [
       { status: "approved", _count: { _all: 3 } },
       { status: "pending_review", _count: { _all: 1 } },
@@ -411,9 +421,27 @@ test("admin student list/detail, createAdmin audit, and status update refresh-to
       makeRes(),
       throwNext
     );
+    assert.deepEqual(capturedStudentDetailWhere.status, { in: ["active", "suspended"] });
     assert.deepEqual(detailOut.orderCounts, { total: 6, completed: 3, pending: 1, rejected: 2 });
     assert.equal(detailOut.devices.length, 1);
     assert.equal(detailOut.devices[0].current, true);
+
+    // getTeacherApplications excludes deleted and pending_deletion teacher accounts
+    const oldAppFindMany = prisma.teacherProfile.findMany;
+    const oldAppCount = prisma.teacherProfile.count;
+    let capturedAppWhere;
+    try {
+      prisma.teacherProfile.findMany = async ({ where }) => {
+        capturedAppWhere = where;
+        return [];
+      };
+      prisma.teacherProfile.count = async () => 0;
+      await getTeacherApplications({ validatedQuery: { page: 1, limit: 20, status: "pending" } }, makeRes());
+      assert.deepEqual(capturedAppWhere.user.is.status, { notIn: ["deleted", "pending_deletion"] });
+    } finally {
+      prisma.teacherProfile.findMany = oldAppFindMany;
+      prisma.teacherProfile.count = oldAppCount;
+    }
 
     // createAdmin writes audit log + returns top-level AdminAccount fields
     prisma.user.findFirst = async () => null;

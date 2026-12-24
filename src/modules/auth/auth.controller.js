@@ -471,7 +471,7 @@ export const login = async (req, res, next) => {
         messages.auth.deviceLimitReached,
         403,
         "DEVICE_NOT_REGISTERED",
-        isNative ? { deviceChangeToken, clientType: currentClientType } : { clientType: currentClientType }
+        { deviceChangeToken, clientType: currentClientType }
       )
     );
   }

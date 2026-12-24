@@ -52,7 +52,7 @@ export const getTeacherApplicationsSchema = joi.object({
   page: generalFields.page.default(1),
   limit: generalFields.limit.default(20),
   pageSize: generalFields.limit.optional(),
-  q: joi.string().trim().max(255).optional(),
+  q: joi.string().trim().allow("").max(255).optional(),
   status: joi.string().valid(...Object.values(teacherApprovalStatuses)).optional(),
 });
 

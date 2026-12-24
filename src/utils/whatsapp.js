@@ -4,7 +4,7 @@ import { messages } from "./constant/messages.js";
 export const assertWhatsAppResetConfigured = () => {
   const required = ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_API_VERSION", "WHATSAPP_RESET_TEMPLATE", "WHATSAPP_TEMPLATE_LANGUAGE", "PASSWORD_RESET_SECRET"];
   if (process.env.WHATSAPP_ENABLED !== "true" || required.some((key) => !process.env[key]) || Buffer.byteLength(process.env.PASSWORD_RESET_SECRET || "") < 32 || !/^v\d+\.\d+$/.test(process.env.WHATSAPP_API_VERSION || "") || !/^\d+$/.test(process.env.WHATSAPP_PHONE_NUMBER_ID || "")) {
-    throw new AppError(messages.auth.whatsappUnavailable, 503);
+    throw new AppError(messages.auth.whatsappUnavailable, 503, "WHATSAPP_UNAVAILABLE");
   }
 };
 
@@ -40,6 +40,6 @@ export const sendWhatsAppResetCode = async (phone, code) => {
     if (!result.messages?.[0]?.id) throw new Error(messages.auth.whatsappUnavailable);
   } catch {
     // Provider payloads may contain phone numbers or codes; never forward or log them.
-    throw new AppError(messages.auth.whatsappUnavailable, 503);
+    throw new AppError(messages.auth.whatsappUnavailable, 503, "WHATSAPP_UNAVAILABLE");
   }
 };

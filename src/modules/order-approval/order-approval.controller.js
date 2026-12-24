@@ -125,6 +125,16 @@ export const reviewOrder = async (req, res) => {
         approval: true,
         student: { select: { id: true, name: true, phone: true } },
         teacher: { select: { id: true, name: true } },
+        product: {
+          select: {
+            course: {
+              select: {
+                subject: { select: { name: true } },
+                track: { select: { name: true } },
+              },
+            },
+          },
+        },
       },
     });
   });

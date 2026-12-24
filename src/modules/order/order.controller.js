@@ -47,8 +47,9 @@ const formatOrderCourseName = (order) => {
   return subjectName || trackName || null;
 };
 
-const toPublicOrderStatus = (status) => {
+const toPublicOrderStatus = (status, expiresAt = null, now = new Date()) => {
   if ([orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW].includes(status)) {
+    if (expiresAt && new Date(expiresAt) <= now) return orderStatuses.EXPIRED;
     return "awaiting_payment";
   }
   if (status === orderStatuses.APPROVED) return "completed";
@@ -64,7 +65,7 @@ const toPublicPaymentMethod = (method) => {
 export const formatTargetOrder = (order, serverNow = new Date()) => ({
   id: order.id,
   orderNumber: order.referenceNumber,
-  status: toPublicOrderStatus(order.status),
+  status: toPublicOrderStatus(order.status, order.expiresAt, serverNow),
   priceSnapshot: {
     fullPrice: order.fullPrice,
     announcedCount: order.announcedLessonCount,
@@ -207,6 +208,29 @@ export const createOrder = async (req, res, next) => {
       update: {},
       create: { id: "platform", settingsKey: "platform" },
     });
+    if (typeof transaction.order?.findMany === "function" && typeof transaction.order?.updateMany === "function") {
+      const expiredOpenOrders = await transaction.order.findMany({
+        where: {
+          studentId,
+          status: { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] },
+          expiresAt: { lte: now },
+        },
+        select: { id: true },
+      });
+      if (expiredOpenOrders.length > 0) {
+        const expiredIds = expiredOpenOrders.map(({ id }) => id);
+        await transaction.order.updateMany({
+          where: { id: { in: expiredIds } },
+          data: { status: orderStatuses.EXPIRED },
+        });
+        if (typeof transaction.payment?.updateMany === "function") {
+          await transaction.payment.updateMany({
+            where: { orderId: { in: expiredIds }, status: "submitted" },
+            data: { status: "rejected" },
+          });
+        }
+      }
+    }
     if (isStudent) {
       const openCount = await transaction.order.count({
         where: { studentId, status: { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] } },
@@ -382,12 +406,32 @@ export const cancelOrder = async (req, res, next) => {
 const buildOrdersWhere = (query, authUser, now) => {
   const { status, referenceNumber, studentId, teacherId, q, from, to, expiringSoon } = query;
   let statusFilter;
+  const andConditions = [];
   if (status === "awaiting_payment") {
     statusFilter = { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] };
+    andConditions.push({ OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] });
   } else if (status === "completed") {
     statusFilter = orderStatuses.APPROVED;
   } else if (status === "closed") {
-    statusFilter = { in: [orderStatuses.EXPIRED, orderStatuses.CANCELLED] };
+    andConditions.push({
+      OR: [
+        { status: { in: [orderStatuses.EXPIRED, orderStatuses.CANCELLED] } },
+        {
+          status: { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] },
+          expiresAt: { lte: now },
+        },
+      ],
+    });
+  } else if (status === orderStatuses.EXPIRED) {
+    andConditions.push({
+      OR: [
+        { status: orderStatuses.EXPIRED },
+        {
+          status: { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] },
+          expiresAt: { lte: now },
+        },
+      ],
+    });
   } else if (status) {
     statusFilter = status;
   }
@@ -405,7 +449,7 @@ const buildOrdersWhere = (query, authUser, now) => {
     };
   }
   if (expiringSoon) {
-    if (!statusFilter) {
+    if (!status) {
       where.status = { in: [orderStatuses.PENDING_PAYMENT, orderStatuses.PENDING_REVIEW] };
     }
     where.expiresAt = { gt: now, lte: new Date(now.getTime() + 6 * 3600 * 1000) };
@@ -427,6 +471,9 @@ const buildOrdersWhere = (query, authUser, now) => {
         : []),
       { teacher: { is: { name: { contains: q, mode: "insensitive" } } } },
     ];
+  }
+  if (andConditions.length > 0) {
+    where.AND = andConditions;
   }
   return where;
 };
@@ -465,7 +512,7 @@ export const getOrders = async (req, res) => {
     data: orders.map((order) => visibleOrder(order, req.authUser.roles)),
     items: orders.map((order) => ({
       ...visibleOrder(order, req.authUser.roles),
-      status: toPublicOrderStatus(order.status),
+      status: toPublicOrderStatus(order.status, order.expiresAt, now),
     })),
     page,
     pageSize: limit,

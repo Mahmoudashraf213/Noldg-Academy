@@ -259,8 +259,6 @@ export const getMyAssessmentDetail = async (req, res, next) => {
 
   const rules = [];
   if (assessment.instructions) rules.push(assessment.instructions);
-  if (assessment.durationMinutes) rules.push(`Time limit: ${assessment.durationMinutes} minutes`);
-  if (assessment.maxTabLeaves != null) rules.push(`Maximum tab switches: ${assessment.maxTabLeaves}`);
 
   const pastAttempts = finalizedAttempts.map((item) => {
     const visible = isResultsVisibleForAttempt(assessment, item.status, now);

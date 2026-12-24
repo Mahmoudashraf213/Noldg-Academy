@@ -71,7 +71,8 @@ test("admin order queue supports closed, q, date-range, and expiringSoon filters
   const oldCount = prisma.order.count;
   const capturedWheres = [];
   const createdAt = new Date("2026-12-01T10:00:00.000Z");
-  const expiresAt = new Date("2026-12-01T14:00:00.000Z");
+  const expiresAt = new Date(Date.now() + 4 * 3600 * 1000);
+  const expiredAt = new Date(Date.now() - 60 * 1000);
   try {
     prisma.order.findMany = async ({ where }) => {
       capturedWheres.push(where);
@@ -99,9 +100,32 @@ test("admin order queue supports closed, q, date-range, and expiringSoon filters
           payment: { status: "submitted", method: "wallet", notes: "01011112222", createdAt },
           approval: null,
         },
+        {
+          id: "ord2",
+          referenceNumber: "ORD-2026-000002",
+          studentId: "stu1",
+          teacherId: "tch1",
+          productId: "prd1",
+          productName: "Physics Unit 2",
+          productType: "lesson",
+          status: "pending_review",
+          fullPrice: 200,
+          salePrice: 200,
+          announcedLessonCount: 1,
+          remainingLessonCount: 1,
+          commissionPercentage: 20,
+          platformAmount: 40,
+          teacherAmount: 160,
+          expiresAt: expiredAt,
+          createdAt,
+          student: { id: "stu1", name: "Mona", phone: "01011112222" },
+          teacher: { id: "tch1", name: "Mr. Ahmed" },
+          payment: { status: "submitted", method: "wallet", notes: "01011112222", createdAt },
+          approval: null,
+        },
       ];
     };
-    prisma.order.count = async () => 1;
+    prisma.order.count = async () => 2;
 
     const res1 = makeRes();
     await getAdminOrders(
@@ -121,18 +145,34 @@ test("admin order queue supports closed, q, date-range, and expiringSoon filters
       res1
     );
 
-    assert.deepEqual(capturedWheres[0].status, { in: ["expired", "cancelled"] });
+    assert.ok(Array.isArray(capturedWheres[0].AND));
+    assert.deepEqual(capturedWheres[0].AND[0].OR[0], { status: { in: ["expired", "cancelled"] } });
+    assert.deepEqual(capturedWheres[0].AND[0].OR[1].status, { in: ["pending_payment", "pending_review"] });
+    assert.ok(capturedWheres[0].AND[0].OR[1].expiresAt.lte instanceof Date);
     assert.ok(Array.isArray(capturedWheres[0].OR));
     assert.ok(capturedWheres[0].expiresAt.gt instanceof Date);
     assert.ok(capturedWheres[0].expiresAt.lte instanceof Date);
     assert.equal(res1.body.items[0].orderNumber, "ORD-2026-000001");
     assert.equal(res1.body.items[0].status, "awaiting_payment");
+    assert.equal(res1.body.items[1].status, "expired");
     assert.equal(res1.body.items[0].paymentMethod, "wallet");
     assert.equal(res1.body.items[0].senderRef, "01011112222");
     assert.equal(res1.body.items[0].teacher.name, "Mr. Ahmed");
     assert.equal(res1.body.items[0].commissionPercentage, undefined);
     assert.equal(res1.body.items[0].platformAmount, undefined);
     assert.ok(res1.body.serverNow instanceof Date);
+
+    const res2 = makeRes();
+    await getAdminOrders(
+      {
+        authUser: { id: "adm1", roles: "admin" },
+        validatedQuery: { page: 1, limit: 20, pageSize: 10, status: "awaiting_payment" },
+      },
+      res2
+    );
+    assert.deepEqual(capturedWheres[1].status, { in: ["pending_payment", "pending_review"] });
+    assert.equal(capturedWheres[1].AND[0].OR[0].expiresAt, null);
+    assert.ok(capturedWheres[1].AND[0].OR[1].expiresAt.gt instanceof Date);
   } finally {
     prisma.order.findMany = oldFindMany;
     prisma.order.count = oldCount;
@@ -164,6 +204,8 @@ test("createOrder emits standard error codes TOO_MANY_OPEN_ORDERS and ORDER_ALRE
   };
   let openCount = 3;
   let existingOrder = null;
+  let expiredSweptIds = [];
+  let rejectedPaymentOrderIds = [];
   try {
     prisma.order.findUnique = async () => null;
     prisma.$transaction = async (cb) =>
@@ -171,8 +213,19 @@ test("createOrder emits standard error codes TOO_MANY_OPEN_ORDERS and ORDER_ALRE
         $queryRaw: async () => [],
         order: {
           findUnique: async () => null,
+          findMany: async () => [{ id: "ord-overdue-1" }],
+          updateMany: async ({ where }) => {
+            expiredSweptIds = where.id.in;
+            return { count: 1 };
+          },
           count: async () => openCount,
           findFirst: async () => existingOrder,
+        },
+        payment: {
+          updateMany: async ({ where }) => {
+            rejectedPaymentOrderIds = where.orderId.in;
+            return { count: 1 };
+          },
         },
         product: { findFirst: async () => product },
         lesson: {
@@ -197,6 +250,8 @@ test("createOrder emits standard error codes TOO_MANY_OPEN_ORDERS and ORDER_ALRE
     };
 
     await assert.rejects(createOrder(req, makeRes(), nextThrow), (err) => err.code === "TOO_MANY_OPEN_ORDERS" && err.statusCode === 409);
+    assert.deepEqual(expiredSweptIds, ["ord-overdue-1"]);
+    assert.deepEqual(rejectedPaymentOrderIds, ["ord-overdue-1"]);
 
     openCount = 0;
     existingOrder = { id: "ord-existing" };
@@ -479,6 +534,7 @@ test("teacher students and grants enforce zero contact PII and exact grant error
   const originals = [
     prisma.teacherProfile.findFirst,
     prisma.course.findMany,
+    prisma.platformSettings.findUnique,
     prisma.user.findMany,
     prisma.user.findFirst,
     prisma.productAccess.findMany,
@@ -491,10 +547,12 @@ test("teacher students and grants enforce zero contact PII and exact grant error
   const now = new Date();
   try {
     prisma.teacherProfile.findFirst = async () => ({ id: "tp1" });
+    prisma.platformSettings.findUnique = async () => ({ quizUnlockWatchPercentage: 80 });
     prisma.course.findMany = async () => [
       {
         id: "crs1",
         subject: { name: "Math" },
+        track: { name: "Sec 1" },
         lessons: [{ id: "lsn1", isFree: false, video: { publicId: "v1", duration: 100 } }],
       },
     ];
@@ -519,6 +577,7 @@ test("teacher students and grants enforce zero contact PII and exact grant error
     assert.equal(listRes.statusCode, 200);
     assert.equal(listRes.body.total, 1);
     assert.equal(listRes.body.items[0].displayName, "Youssef Adel");
+    assert.equal(listRes.body.items[0].courses[0].title, "Math — Sec 1");
     assert.equal("email" in listRes.body.items[0], false);
     assert.equal("phone" in listRes.body.items[0], false);
     assert.equal("parentPhone" in listRes.body.items[0], false);
@@ -553,7 +612,7 @@ test("teacher students and grants enforce zero contact PII and exact grant error
       },
     ];
     prisma.lessonProgress.findMany = async () => [
-      { lessonId: "lsn1", videoPublicId: "v1", durationSeconds: 100, watchedSeconds: 80, updatedAt: now },
+      { lessonId: "lsn1", videoPublicId: "v1", durationSeconds: 101, watchedSeconds: 82, updatedAt: now },
     ];
     prisma.playbackSession.findMany = async () => [];
     prisma.assessmentAttempt.findMany = async () => [];
@@ -567,6 +626,7 @@ test("teacher students and grants enforce zero contact PII and exact grant error
     assert.equal(detailRes.statusCode, 200);
     assert.equal("phone" in detailRes.body, false);
     assert.equal("email" in detailRes.body, false);
+    assert.equal(detailRes.body.courses[0].courseTitle, "Math — Sec 1");
     assert.equal(detailRes.body.courses[0].lessonsWatched, 1);
     assert.equal(detailRes.body.courses[0].progressPercent, 100);
     assert.equal(detailRes.body.purchases[0].status, "completed");
@@ -638,6 +698,7 @@ test("teacher students and grants enforce zero contact PII and exact grant error
     [
       prisma.teacherProfile.findFirst,
       prisma.course.findMany,
+      prisma.platformSettings.findUnique,
       prisma.user.findMany,
       prisma.user.findFirst,
       prisma.productAccess.findMany,

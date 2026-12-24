@@ -508,7 +508,7 @@ export const getTeacherDashboard = async (req, res, next) => {
   const videoRetentionDays = settings?.videoRetentionDays ?? 30;
   const defaultThreshold = settings?.quizUnlockWatchPercentage ?? 75;
 
-  const [accesses, salesEntries, latestSalesOrders, pendingOrders, lessons, assessments] = await Promise.all([
+  const [accesses, salesEntries, pendingOrders, lessons, assessments] = await Promise.all([
     scopedCourseIds.length
       ? prisma.productAccess.findMany({
           where: { product: { courseId: { in: scopedCourseIds } } },
@@ -523,20 +523,18 @@ export const getTeacherDashboard = async (req, res, next) => {
             occurredAt: { gte: periodStartUtc, lte: now },
             ...(courseId ? { product: { courseId } } : {}),
           },
-          select: { amount: true, platformAmount: true, teacherAmount: true },
-        })
-      : [],
-    scopedCourseIds.length
-      ? prisma.order.findMany({
-          where: {
-            teacherId,
-            status: orderStatuses.APPROVED,
-            createdAt: { gte: periodStartUtc, lte: now },
-            ...(courseId ? { product: { courseId } } : {}),
+          select: {
+            id: true,
+            orderId: true,
+            productName: true,
+            amount: true,
+            platformAmount: true,
+            teacherAmount: true,
+            occurredAt: true,
+            student: { select: { name: true } },
+            product: { select: { name: true } },
           },
-          include: { student: { select: { name: true } } },
-          orderBy: { createdAt: "desc" },
-          take: 10,
+          orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
         })
       : [],
     scopedCourseIds.length
@@ -652,15 +650,15 @@ export const getTeacherDashboard = async (req, res, next) => {
       viewersCount: viewersByLesson.get(lesson.id)?.size ?? 0,
     }));
 
-  // Strict zero-PII sale rows.
-  const latestSales = latestSalesOrders.map((order) => ({
-    orderId: order.id,
-    studentDisplayName: order.student?.name || "Student",
-    productName: order.productName,
-    amount: round2(Number(order.salePrice)),
-    fee: round2(Number(order.platformAmount)),
-    net: round2(Number(order.teacherAmount)),
-    createdAt: order.createdAt.toISOString(),
+  // Strict zero-PII sale rows sourced from the same occurredAt ledger window as stats.
+  const latestSales = salesEntries.slice(0, 10).map((entry) => ({
+    orderId: entry.orderId || entry.id,
+    studentDisplayName: entry.student?.name || "Student",
+    productName: entry.productName || entry.product?.name || "Product",
+    amount: round2(Number(entry.amount)),
+    fee: round2(Number(entry.platformAmount)),
+    net: round2(Number(entry.teacherAmount)),
+    createdAt: (entry.occurredAt ? new Date(entry.occurredAt) : now).toISOString(),
   }));
 
   // Actionable alerts.
@@ -830,8 +828,18 @@ export const getAdminDashboard = async (req, res) => {
         expiresAt: { gt: now, lte: expiringSoonCutoff },
       },
     }),
-    prisma.teacherProfile.count({ where: { approvalStatus: teacherApprovalStatuses.PENDING } }),
-    prisma.deviceChangeRequest.count({ where: { status: "pending" } }),
+    prisma.teacherProfile.count({
+      where: {
+        approvalStatus: teacherApprovalStatuses.PENDING,
+        user: { is: { status: { notIn: [userStatuses.DELETED, userStatuses.PENDING_DELETION] } } },
+      },
+    }),
+    prisma.deviceChangeRequest.count({
+      where: {
+        status: "pending",
+        user: { is: { status: { notIn: [userStatuses.DELETED, userStatuses.PENDING_DELETION] } } },
+      },
+    }),
     prisma.user.count({ where: { roles: roles.STUDENT, createdAt: { gte: todayStartUtc } } }),
     prisma.order.count({ where: { createdAt: { gte: todayStartUtc } } }),
     prisma.orderApproval.count({

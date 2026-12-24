@@ -12,6 +12,9 @@ import bcrypt from "bcrypt";
 import { Prisma } from "@prisma/client";
 import { formatRegisteredDevice, getMaxDevicesForStudent } from "./device.utils.js";
 import { normalizePhone } from "../../utils/phone.js";
+import { purgeExpiredPendingDeletionIfNeeded } from "../auth/account-deletion.utils.js";
+
+const defaultManageableStatuses = { in: [userStatuses.ACTIVE, userStatuses.SUSPENDED] };
 
 // Exclude secrets before returning account data from management routes.
 const publicUser = (user) => {
@@ -52,9 +55,13 @@ export const createAdmin = async (req, res, next) => {
   const { name, phone, password } = req.body;
   const normalizedPhone = normalizePhone(phone);
   const trimmedName = name.trim();
-  const userExists = await User.findFirst({
+  const existingUser = await User.findFirst({
     where: { phone: normalizedPhone },
   });
+  const userExists =
+    existingUser && !(await purgeExpiredPendingDeletionIfNeeded(existingUser))
+      ? existingUser
+      : null;
 
   if (userExists) {
     return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
@@ -112,7 +119,7 @@ export const getUsers = async (req, res) => {
   const { role, status, q, trackId } = req.validatedQuery;
   const where = {
     roles: role || { notIn: [roles.ADMIN, roles.SUPER_ADMIN] },
-    ...(status && { status }),
+    status: status || defaultManageableStatuses,
     ...(trackId && { trackId }),
     ...(q && { OR: ["name", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
   };
@@ -145,7 +152,7 @@ export const getAdmins = async (req, res) => {
   const { status, q } = req.validatedQuery;
   const where = {
     roles: { in: [roles.ADMIN, roles.SUPER_ADMIN] },
-    ...(status && { status }),
+    status: status || defaultManageableStatuses,
     ...(q && { OR: ["name", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
   };
   const [users, total] = await Promise.all([
@@ -175,7 +182,7 @@ export const listAdminStudents = async (req, res) => {
   const { status, q, trackId } = req.validatedQuery;
   const where = {
     roles: roles.STUDENT,
-    ...(status && { status }),
+    status: status || defaultManageableStatuses,
     ...(trackId && { trackId }),
     ...(q && {
       OR: ["name", "phone", "parentPhone"].map((field) => ({
@@ -223,7 +230,7 @@ export const getAdminStudentById = async (req, res, next) => {
   const { studentId } = req.validatedParams;
   const [student, orderGroups] = await Promise.all([
     User.findFirst({
-      where: { id: studentId, roles: roles.STUDENT },
+      where: { id: studentId, roles: roles.STUDENT, status: defaultManageableStatuses },
       select: {
         id: true,
         name: true,

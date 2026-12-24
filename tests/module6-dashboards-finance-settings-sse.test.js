@@ -21,6 +21,7 @@ import {
   getFinanceTeacherStatement,
   getTeacherEarnings,
 } from "../src/modules/finance/finance.controller.js";
+import { financeLedgerQuerySchema } from "../src/modules/finance/finance.validation.js";
 import {
   formatTargetAdminSettings,
 } from "../src/modules/settings/settings.controller.js";
@@ -351,22 +352,17 @@ test("teacher dashboard hides ratingAverage below 3 ratings and strips PII from 
     prisma.platformSettings.findUnique = async () => ({ videoRetentionDays: 30, quizUnlockWatchPercentage: 75 });
     prisma.teacherRating.aggregate = async () => ({ _count: { _all: 2 }, _avg: { stars: 4.5 } });
     prisma.productAccess.findMany = async () => [];
-    prisma.ledgerEntry.findMany = async () => [{ amount: "300.00", platformAmount: "60.00", teacherAmount: "240.00" }];
-    let orderCall = 0;
-    prisma.order.findMany = async () => {
-      if (orderCall++ === 0) {
-        return [{
-          id: "ord1",
-          student: { name: "Nour" },
-          productName: "Math Lesson 1",
-          salePrice: 300,
-          platformAmount: 60,
-          teacherAmount: 240,
-          createdAt: new Date("2026-12-01T10:00:00.000Z"),
-        }];
-      }
-      return [];
-    };
+    prisma.ledgerEntry.findMany = async () => [{
+      id: "led1",
+      orderId: "ord1",
+      student: { name: "Nour" },
+      productName: "Math Lesson 1",
+      amount: "300.00",
+      platformAmount: "60.00",
+      teacherAmount: "240.00",
+      occurredAt: new Date("2026-12-01T10:00:00.000Z"),
+    }];
+    prisma.order.findMany = async () => [];
     prisma.lesson.findMany = async () => [];
     prisma.assessment.findMany = async () => [];
 
@@ -479,6 +475,30 @@ test("finance endpoints project 3-way immutable ledger, strict summary/series/br
     assert.equal(ledgerFee.total, 1);
     assert.equal(ledgerFee.items[0].amount, 75);
 
+    // Finance ledger student filter supports both 24-hex ObjectId and student name/phone search
+    assert.equal(financeLedgerQuerySchema.validate({ studentId: "سارة" }).error, undefined);
+    assert.equal(financeLedgerQuerySchema.validate({ studentId: "01012345678" }).error, undefined);
+    const ledgerWheres = [];
+    prisma.ledgerEntry.findMany = async ({ where }) => {
+      ledgerWheres.push(where);
+      return [sampleSale];
+    };
+    await getFinanceLedger(
+      { validatedQuery: { studentId: "سارة", type: "sale", page: 1, pageSize: 20 } },
+      mockRes()
+    );
+    assert.equal(ledgerWheres[0].studentId, undefined);
+    assert.ok(Array.isArray(ledgerWheres[0].student.is.OR));
+    assert.equal(ledgerWheres[0].student.is.OR[0].name.contains, "سارة");
+
+    await getFinanceLedger(
+      { validatedQuery: { studentId: "507f1f77bcf86cd799439011", type: "sale", page: 1, pageSize: 20 } },
+      mockRes()
+    );
+    assert.equal(ledgerWheres[1].studentId, "507f1f77bcf86cd799439011");
+    assert.equal(ledgerWheres[1].student, undefined);
+    prisma.ledgerEntry.findMany = async () => [sampleSale];
+
     prisma.user.findFirst = async () => null;
     let notFoundErr;
     await getFinanceTeacherStatement(
@@ -491,8 +511,18 @@ test("finance endpoints project 3-way immutable ledger, strict summary/series/br
     prisma.course.findMany = async () => [
       { id: "crs1", subject: { id: "s1", name: "Math" }, track: { id: "t1", name: "Sec 1" } },
     ];
-    prisma.teacherProfile.findUnique = async () => ({ commissionPercentage: 15 });
+    prisma.teacherProfile.findUnique = async () => ({ approvalStatus: "pending", commissionPercentage: 15 });
     prisma.platformSettings.findUnique = async () => ({ commissionPercentage: 20 });
+
+    let pendingTeacherErr;
+    await getTeacherEarnings(
+      { authUser: { id: "tch1" }, validatedQuery: { page: 1, pageSize: 20 } },
+      mockRes(),
+      (err) => { pendingTeacherErr = err; }
+    );
+    assert.equal(pendingTeacherErr?.statusCode, 403);
+
+    prisma.teacherProfile.findUnique = async () => ({ approvalStatus: "approved", commissionPercentage: 15 });
 
     const earnings = await getTeacherEarnings(
       { authUser: { id: "tch1" }, validatedQuery: { page: 1, pageSize: 20 } },

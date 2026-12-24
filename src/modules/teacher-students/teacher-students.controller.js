@@ -15,6 +15,12 @@ import { fanoutNotification, notificationManagers } from "../notification/notifi
 
 const ACTIVE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
+const formatCourseTitle = (course) => {
+  const subjectName = course?.subject?.name || "Course";
+  const trackName = course?.track?.name || "";
+  return trackName ? `${subjectName} — ${trackName}` : subjectName;
+};
+
 const assertApprovedTeacher = async (teacherId, transaction = prisma) => {
   const profile = await transaction.teacherProfile.findFirst({
     where: {
@@ -77,12 +83,12 @@ export const listTeacherStudents = async (req, res) => {
 
   const teacherCourses = await prisma.course.findMany({
     where: { teacherId, ...(courseId ? { id: courseId } : {}) },
-    select: { id: true, subject: { select: { name: true } } },
+    select: { id: true, subject: { select: { name: true } }, track: { select: { name: true } } },
   });
   if (!teacherCourses.length) {
     return res.status(200).json({ items: [], page, pageSize, total: 0 });
   }
-  const courseMap = new Map(teacherCourses.map((c) => [c.id, c.subject.name]));
+  const courseMap = new Map(teacherCourses.map((c) => [c.id, formatCourseTitle(c)]));
   const scopedCourseIds = teacherCourses.map((c) => c.id);
 
   const students = await prisma.user.findMany({
@@ -177,17 +183,25 @@ export const getTeacherStudentDetail = async (req, res, next) => {
     return next(new AppError(messages.teacher.studentNotFound, 404, "STUDENT_NOT_FOUND"));
   }
 
-  const teacherCourses = await prisma.course.findMany({
-    where: { teacherId },
-    select: {
-      id: true,
-      subject: { select: { name: true } },
-      lessons: {
-        where: { status: lessonStatuses.PUBLISHED },
-        select: { id: true, isFree: true, video: true },
+  const [teacherCourses, settings] = await Promise.all([
+    prisma.course.findMany({
+      where: { teacherId },
+      select: {
+        id: true,
+        subject: { select: { name: true } },
+        track: { select: { name: true } },
+        lessons: {
+          where: { status: lessonStatuses.PUBLISHED },
+          select: { id: true, isFree: true, video: true, requiredWatchPercentage: true },
+        },
       },
-    },
-  });
+    }),
+    prisma.platformSettings.findUnique({
+      where: { settingsKey: "platform" },
+      select: { quizUnlockWatchPercentage: true },
+    }),
+  ]);
+  const quizThreshold = settings?.quizUnlockWatchPercentage ?? 75;
   const courseIds = teacherCourses.map((c) => c.id);
   if (!courseIds.length) {
     return next(new AppError(messages.teacher.studentNotFound, 404, "STUDENT_NOT_FOUND"));
@@ -286,13 +300,18 @@ export const getTeacherStudentDetail = async (req, res, next) => {
       const lessonsAvailable = accessibleLessons.length;
       let lessonsWatched = 0;
       for (const lesson of accessibleLessons) {
-        const duration = Number(lesson.video?.duration);
-        if (!lesson.video?.publicId || !Number.isFinite(duration) || duration <= 0) continue;
+        const threshold = Number(lesson.requiredWatchPercentage || quizThreshold);
         const rows = progressByLesson.get(lesson.id) ?? [];
-        const current = rows.find(
-          (row) => row.videoPublicId === lesson.video.publicId && row.durationSeconds === duration
-        );
-        if (current && current.watchedSeconds >= duration * 0.75) {
+        const matchingRows = lesson.video?.publicId
+          ? rows.filter((row) => row.videoPublicId === lesson.video.publicId)
+          : rows;
+        const bestPct = matchingRows.reduce((best, row) => {
+          const duration = Number(row.durationSeconds || lesson.video?.duration || 0);
+          if (!Number.isFinite(duration) || duration <= 0) return best;
+          const pct = Math.max(0, Math.min(100, (Number(row.watchedSeconds || 0) / duration) * 100));
+          return Math.max(best, pct);
+        }, 0);
+        if (bestPct >= threshold) {
           lessonsWatched += 1;
         }
       }
@@ -314,7 +333,7 @@ export const getTeacherStudentDetail = async (req, res, next) => {
 
       return {
         courseId: course.id,
-        courseTitle: course.subject.name,
+        courseTitle: formatCourseTitle(course),
         lessonsWatched,
         lessonsAvailable,
         progressPercent,
@@ -407,7 +426,7 @@ export const listTeacherStudentGrants = async (req, res, next) => {
       product: {
         select: {
           name: true,
-          course: { select: { subject: { select: { name: true } } } },
+          course: { select: { subject: { select: { name: true } }, track: { select: { name: true } } } },
         },
       },
     },
@@ -419,7 +438,7 @@ export const listTeacherStudentGrants = async (req, res, next) => {
       id: grant.id,
       productId: grant.productId,
       productName: grant.product.name,
-      courseTitle: grant.product.course.subject.name,
+      courseTitle: formatCourseTitle(grant.product.course),
       source:
         grant.source === entitlementSources.COMPLIMENTARY
           ? entitlementSources.COMPLIMENTARY
@@ -460,6 +479,7 @@ export const createTeacherStudentGrant = async (req, res) => {
             teacherId: true,
             trackId: true,
             subject: { select: { name: true } },
+            track: { select: { name: true } },
           },
         },
       },
@@ -516,7 +536,7 @@ export const createTeacherStudentGrant = async (req, res) => {
       id: created.id,
       productId: created.productId,
       productName: product.name,
-      courseTitle: product.course.subject.name,
+      courseTitle: formatCourseTitle(product.course),
       source: entitlementSources.TEACHER_GRANT,
       canRevoke: true,
       reason: created.reason,

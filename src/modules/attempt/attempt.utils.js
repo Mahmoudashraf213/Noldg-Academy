@@ -220,7 +220,7 @@ export const finalizeAttempt = async (
     },
     transaction
   );
-  if (!pending) {
+  if (!pending && isResultsVisibleForAttempt(attempt.assessment, attemptStatuses.GRADED, now)) {
     await fanoutNotification(
       {
         userIds: [attempt.studentId],
@@ -281,8 +281,13 @@ export const saveAttemptAnswers = async (attempt, body, transaction, now = new D
   const nextTabLeaves =
     typeof body.tabLeaves === "number" ? Math.max(attempt.tabLeaves ?? 0, body.tabLeaves) : (attempt.tabLeaves ?? 0);
   const maxTabLeaves = attempt.assessment.maxTabLeaves;
-  const reachedTabLimit = maxTabLeaves != null && maxTabLeaves >= 0 && nextTabLeaves >= maxTabLeaves;
-  const nextSuspicious = Boolean(attempt.suspicious || reachedTabLimit || (nextTabLeaves > 0 && maxTabLeaves != null && nextTabLeaves >= Math.max(1, Math.ceil(maxTabLeaves / 2))));
+  const reachedTabLimit =
+    maxTabLeaves != null && maxTabLeaves >= 0 && nextTabLeaves > 0 && nextTabLeaves >= maxTabLeaves;
+  const nextSuspicious = Boolean(
+    attempt.suspicious ||
+      reachedTabLimit ||
+      (nextTabLeaves > 0 && maxTabLeaves != null && nextTabLeaves >= Math.max(1, Math.ceil(maxTabLeaves / 2)))
+  );
 
   const lock = await transaction.assessmentAttempt.updateMany({
     where: { id: attempt.id, status: attemptStatuses.IN_PROGRESS, lastSequence: attempt.lastSequence },

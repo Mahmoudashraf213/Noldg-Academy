@@ -8,7 +8,7 @@ export const createDeviceChangeRequestSchema = joi.object({
 
 export const listAdminDeviceRequestsSchema = joi.object({
   status: joi.string().valid(...Object.values(deviceChangeRequestStatuses)).optional(),
-  q: joi.string().trim().max(255).optional(),
+  q: joi.string().trim().allow("").max(255).optional(),
   page: generalFields.page.default(1),
   limit: generalFields.limit.default(20),
   pageSize: generalFields.limit.optional(),

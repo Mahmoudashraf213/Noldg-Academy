@@ -11,7 +11,11 @@ const {
   reactivateMyAccount,
   permanentlyDeleteMyAccount,
 } = await import("../src/modules/auth/auth.controller.js");
-const { purgeExpiredPendingDeletions } = await import("../src/modules/auth/account-deletion.utils.js");
+const {
+  finalizePermanentAccountDeletion,
+  purgeExpiredPendingDeletions,
+} = await import("../src/modules/auth/account-deletion.utils.js");
+const { assertWhatsAppResetConfigured } = await import("../src/utils/whatsapp.js");
 const { authenticateDeviceChange } = await import("../src/modules/device/device.controller.js");
 const { isPlayReviewDemoPhone, hashDeviceToken } = await import("../src/modules/user/device.utils.js");
 const { getSettings } = await import("../src/modules/settings/settings.controller.js");
@@ -633,5 +637,112 @@ test("CORS preflight advertises 24h Access-Control-Max-Age to eliminate repeated
     await new Promise((resolve) => server.close(resolve));
     if (prevOrigin === undefined) delete process.env.CLIENT_ORIGIN;
     else process.env.CLIENT_ORIGIN = prevOrigin;
+  }
+});
+
+test("finalizePermanentAccountDeletion clears student profileImage and queues media cleanup", async () => {
+  const origTx = prisma.$transaction;
+  let userUpdateData = null;
+  let cleanupQueued = null;
+  try {
+    prisma.$transaction = async (fn) =>
+      fn({
+        $queryRaw: async () => [{ id: "student-avatar-del-1" }],
+        user: {
+          findUnique: async () => ({
+            id: "student-avatar-del-1",
+            roles: "student",
+            status: "pending_deletion",
+            profileImage: { publicId: "noldg_academy/students/avatar1", url: "https://cdn.example/a.jpg" },
+            teacherProfile: null,
+          }),
+          update: async ({ data }) => {
+            userUpdateData = data;
+            return {};
+          },
+        },
+        mediaCleanupTask: {
+          create: async ({ data }) => {
+            cleanupQueued = data;
+            return {};
+          },
+        },
+      });
+    const outcome = await finalizePermanentAccountDeletion("student-avatar-del-1");
+    assert.equal(outcome.finalized, true);
+    assert.notEqual(userUpdateData?.profileImage, undefined);
+    assert.equal(cleanupQueued?.asset?.publicId, "noldg_academy/students/avatar1");
+  } finally {
+    prisma.$transaction = origTx;
+  }
+});
+
+test("web login DEVICE_NOT_REGISTERED includes deviceChangeToken in details for cross-site cookie fallback", async () => {
+  const passwordHash = await bcrypt.hash("Pass12345!", 4);
+  const origFindFirst = User.findFirst;
+  const origTx = prisma.$transaction;
+  const prevMaxSwitches = process.env.MAX_WEB_DEVICE_SWITCHES_PER_WINDOW;
+  process.env.MAX_WEB_DEVICE_SWITCHES_PER_WINDOW = "0";
+  try {
+    const student = {
+      id: "student-web-block-1",
+      name: "Nour",
+      phone: "01088887777",
+      roles: "student",
+      status: "active",
+      isVerified: true,
+      sessionVersion: 1,
+      password: passwordHash,
+      track: null,
+      teacherProfile: null,
+    };
+    User.findFirst = async () => student;
+    prisma.$transaction = async (fn) =>
+      fn({
+        $queryRaw: async () => [{ id: student.id }],
+        user: { findUnique: async () => student },
+        platformSettings: { findUnique: async () => ({ maxDevicesPerStudent: 1 }) },
+        device: {
+          findMany: async () => [
+            { id: "web-dev-1", deviceId: "other-web-hash", clientType: "web", lastSeenAt: new Date(), createdAt: new Date() },
+          ],
+        },
+      });
+
+    let blockedErr = null;
+    await login(
+      {
+        body: { phone: "01088887777", password: "Pass12345!" },
+        ip: "127.0.0.1",
+        headers: {},
+        get: (header) => (header.toLowerCase() === "user-agent" ? "Mozilla/5.0 Safari" : ""),
+      },
+      { ...createMockRes(), cookie() {} },
+      (err) => { blockedErr = err; }
+    );
+    assert.equal(blockedErr?.statusCode, 403);
+    assert.equal(blockedErr?.code, "DEVICE_NOT_REGISTERED");
+    assert.equal(blockedErr?.details?.clientType, "web");
+    assert.equal(typeof blockedErr?.details?.deviceChangeToken, "string");
+    assert.ok(blockedErr.details.deviceChangeToken.length > 20);
+  } finally {
+    User.findFirst = origFindFirst;
+    prisma.$transaction = origTx;
+    if (prevMaxSwitches === undefined) delete process.env.MAX_WEB_DEVICE_SWITCHES_PER_WINDOW;
+    else process.env.MAX_WEB_DEVICE_SWITCHES_PER_WINDOW = prevMaxSwitches;
+  }
+});
+
+test("assertWhatsAppResetConfigured throws 503 with WHATSAPP_UNAVAILABLE code when disabled", () => {
+  const prev = process.env.WHATSAPP_ENABLED;
+  process.env.WHATSAPP_ENABLED = "false";
+  try {
+    assert.throws(
+      () => assertWhatsAppResetConfigured(),
+      (err) => err?.statusCode === 503 && err?.code === "WHATSAPP_UNAVAILABLE"
+    );
+  } finally {
+    if (prev === undefined) delete process.env.WHATSAPP_ENABLED;
+    else process.env.WHATSAPP_ENABLED = prev;
   }
 });

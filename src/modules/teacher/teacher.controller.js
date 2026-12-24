@@ -264,7 +264,9 @@ export const applyAsTeacher = async (req, res, next) => {
   const normalizedPhone = req.body.phone ? normalizePhone(req.body.phone) : undefined;
   if (normalizedPhone && normalizedPhone !== req.authUser.phone) {
     const phoneExists = await User.findFirst({ where: { phone: normalizedPhone, id: { not: req.authUser.id } } });
-    if (phoneExists) return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
+    if (phoneExists && !(await purgeExpiredPendingDeletionIfNeeded(phoneExists))) {
+      return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
+    }
   }
 
   const profileImage = req.file ? await uploadTeacherImage(req.file) : undefined;
@@ -353,7 +355,7 @@ export const updateMyTeacherProfile = async (req, res, next) => {
   if (offerings !== undefined) {
     const validation = await validateOfferings(offerings);
     if (validation.error) {
-      return next(new AppError(validation.error, 400));
+      return next(new AppError(validation.error, 400, validation.code));
     }
   }
 
@@ -379,7 +381,7 @@ export const updateMyTeacherProfile = async (req, res, next) => {
   const normalizedPhone = phone ? normalizePhone(phone) : undefined;
   if (normalizedPhone && normalizedPhone !== user.phone) {
     const phoneExists = await User.findFirst({ where: { phone: normalizedPhone, id: { not: user.id } } });
-    if (phoneExists) {
+    if (phoneExists && !(await purgeExpiredPendingDeletionIfNeeded(phoneExists))) {
       return next(new AppError(messages.user.phoneTaken, 409, "PHONE_TAKEN"));
     }
   }
@@ -473,7 +475,11 @@ export const getTeacherApplications = async (req, res) => {
   const { page, status, q } = req.validatedQuery;
   const limit = req.validatedQuery.pageSize ?? req.validatedQuery.limit;
   const skip = (page - 1) * limit;
-  const where = { ...(status && { approvalStatus: status }), ...(q && { user: { is: { OR: ["name", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) } } }) };
+  const userFilter = {
+    status: { notIn: [userStatuses.DELETED, userStatuses.PENDING_DELETION] },
+    ...(q && { OR: ["name", "phone"].map((field) => ({ [field]: { contains: q, mode: "insensitive" } })) }),
+  };
+  const where = { ...(status && { approvalStatus: status }), user: { is: userFilter } };
   const [applications, total] = await Promise.all([
     TeacherProfile.findMany({
       where,

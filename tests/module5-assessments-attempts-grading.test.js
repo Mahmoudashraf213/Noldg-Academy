@@ -18,6 +18,7 @@ import {
 import { hasAssessmentEntitlement, loadStudentEntitlementCourseSet } from "../src/modules/assessment/assessment.utils.js";
 import {
   buildFrozenAttemptQuestions,
+  finalizeAttempt,
   formatStudentAttemptDetail,
   formatSubmitResponse,
   formatTeacherAttemptDetail,
@@ -552,4 +553,120 @@ test("getAssessmentAttempts filters, paginates, and aggregates in SQL without lo
       prisma.assessmentAttempt.aggregate,
     ] = originals;
   }
+});
+
+test("saveAttemptAnswers with maxTabLeaves=0 allows zero-leave saves and auto-submits only on first leave", async () => {
+  const zeroToleranceAttempt = {
+    id: "att-zero",
+    assessmentId: "ass-zero",
+    studentId: "stu1",
+    status: "in_progress",
+    lastSequence: 0,
+    tabLeaves: 0,
+    suspicious: false,
+    startedAt: new Date(),
+    expiresAt: new Date(Date.now() + 3600000),
+    assessment: {
+      id: "ass-zero",
+      teacherId: "tch1",
+      title: "Strict Exam",
+      type: "exam",
+      status: "published",
+      maxTabLeaves: 0,
+      showResults: "immediate",
+      closesAt: new Date(Date.now() + 3600000),
+    },
+    frozenQuestions: [
+      { id: "aq1", position: 0, text: "Q1", type: "single_choice", options: [{ text: "A" }, { text: "B" }], correctIndex: 0, points: 1 },
+    ],
+    answers: [
+      { id: "ans1", assessmentQuestionId: "aq1", answer: null, question: { id: "aq1", type: "single_choice", options: [{ text: "A" }, { text: "B" }], correctAnswer: 0, points: 1 } },
+    ],
+  };
+
+  let state = { status: "in_progress", tabLeaves: 0, lastSequence: 0, suspicious: false, submissionReason: null };
+  const tx = {
+    assessmentAttempt: {
+      updateMany: async ({ data }) => {
+        state = { ...state, ...data };
+        return { count: 1 };
+      },
+      update: async ({ data }) => {
+        state = { ...state, ...data };
+        return state;
+      },
+      findUnique: async () => ({ ...zeroToleranceAttempt, ...state }),
+    },
+    assessmentAnswer: { update: async () => ({}) },
+    notification: { createMany: async () => ({}) },
+    user: { findMany: async () => [] },
+  };
+
+  const firstSave = await saveAttemptAnswers(
+    zeroToleranceAttempt,
+    { sequence: 1, answers: [{ questionId: "aq1", selectedIndex: 0 }], tabLeaves: 0 },
+    tx
+  );
+  assert.equal(firstSave.autoSubmitted, false);
+  assert.equal(state.status, "in_progress");
+  assert.equal(state.suspicious, false);
+
+  const leaveSave = await saveAttemptAnswers(
+    { ...zeroToleranceAttempt, lastSequence: 1 },
+    { sequence: 2, answers: [], tabLeaves: 1 },
+    tx
+  );
+  assert.equal(leaveSave.autoSubmitted, true);
+  assert.equal(state.submissionReason, "auto_tab_leaves");
+  assert.equal(state.suspicious, true);
+});
+
+test("finalizeAttempt suppresses attempt_graded notification while after_close results are hidden", async () => {
+  const createdNotificationTypes = [];
+  const hiddenExamAttempt = {
+    id: "att-hidden",
+    assessmentId: "ass-hidden",
+    studentId: "stu1",
+    status: "in_progress",
+    lastSequence: 1,
+    tabLeaves: 0,
+    suspicious: false,
+    startedAt: new Date("2026-12-19T09:00:00.000Z"),
+    expiresAt: new Date("2026-12-20T10:00:00.000Z"),
+    assessment: {
+      id: "ass-hidden",
+      teacherId: "tch1",
+      title: "Hidden Exam",
+      type: "exam",
+      status: "published",
+      showResults: "after_close",
+      closesAt: new Date("2026-12-20T10:00:00.000Z"),
+    },
+    frozenQuestions: [
+      { id: "aq1", position: 0, text: "Q1", type: "single_choice", options: [{ text: "A" }, { text: "B" }], correctIndex: 0, points: 1 },
+    ],
+    answers: [
+      { id: "ans1", assessmentQuestionId: "aq1", answer: 0, question: { id: "aq1", type: "single_choice", options: [{ text: "A" }, { text: "B" }], correctAnswer: 0, points: 1 } },
+    ],
+  };
+
+  const tx = {
+    assessmentAttempt: {
+      updateMany: async () => ({ count: 1 }),
+      update: async () => ({}),
+      findUnique: async () => ({ ...hiddenExamAttempt, status: "graded", score: 1, totalPoints: 1 }),
+    },
+    assessmentAnswer: { update: async () => ({}) },
+    user: { findMany: async () => [{ id: "stu1" }] },
+    notification: {
+      createMany: async ({ data }) => {
+        for (const row of data) createdNotificationTypes.push(row.type);
+        return { count: data.length };
+      },
+    },
+  };
+
+  await finalizeAttempt(hiddenExamAttempt, tx, new Date("2026-12-19T09:30:00.000Z"), true);
+  assert.ok(createdNotificationTypes.includes("attempt_submitted"));
+  assert.equal(createdNotificationTypes.includes("attempt_graded"), false);
 });

@@ -26,7 +26,7 @@ export const financeLedgerQuerySchema = joi.object({
   from: cairoDateField.optional(),
   to: cairoDateField.optional(),
   teacherId: generalFields.objectId.optional(),
-  studentId: generalFields.objectId.optional(),
+  studentId: joi.string().trim().max(120).allow("").optional(),
   type: joi.string().valid("sale", "platform_fee", "teacher_share").optional(),
   orderNumber: joi.string().trim().max(64).optional(),
   page: generalFields.page.default(1),

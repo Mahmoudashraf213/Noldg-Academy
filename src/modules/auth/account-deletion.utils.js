@@ -75,6 +75,7 @@ export const finalizePermanentAccountDeletion = async (
         name: "Deleted User",
         phone: anonymizedPhone,
         parentPhone: null,
+        profileImage: Prisma.DbNull,
         password: replacementPasswordHash,
         status: userStatuses.DELETED,
         isVerified: false,
@@ -86,6 +87,9 @@ export const finalizePermanentAccountDeletion = async (
         activeSessionExpiresAt: null,
       },
     });
+    if (user.profileImage?.publicId) {
+      await queueMediaCleanup(user.profileImage, "image", false, transaction);
+    }
 
     await transaction.refreshToken?.updateMany?.({
       where: { userId: user.id, revokedAt: null },
