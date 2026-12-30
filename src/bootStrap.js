@@ -14,6 +14,7 @@ import {
   courseRouter,
   dashboardRouter,
   deviceRouter,
+  inquiryRouter,
   lessonRouter,
   productRouter,
   teacherRouter,
@@ -114,6 +115,7 @@ export const bootStrap = (app, express) => {
   app.use("/api/jobs", jobsRouter);
   app.use("/api/audit-logs", auditRouter);
   app.use("/api/dashboard", dashboardRouter);
+  app.use("/api/inquiries", inquiryRouter);
   app.use("/api/admin", adminRouter);
   // global error
   app.use(globalErrorHandling);

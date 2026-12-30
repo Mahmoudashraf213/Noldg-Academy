@@ -150,3 +150,9 @@ export const attemptStatuses = {
   GRADED: "graded",
 };
 
+export const inquiryStatuses = {
+  PENDING: "pending",
+  ANSWERED: "answered",
+  CLOSED: "closed",
+};
+

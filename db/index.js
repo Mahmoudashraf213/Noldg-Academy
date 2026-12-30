@@ -32,3 +32,5 @@ export const Assessment = prisma.assessment;
 export const AssessmentQuestion = prisma.assessmentQuestion;
 export const AssessmentAttempt = prisma.assessmentAttempt;
 export const AssessmentAnswer = prisma.assessmentAnswer;
+export const LessonInquiry = prisma.lessonInquiry;
+export const LessonInquiryMessage = prisma.lessonInquiryMessage;

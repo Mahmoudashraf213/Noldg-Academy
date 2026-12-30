@@ -51,6 +51,20 @@ export const cloudUploads = ({  allowFile = fileValidation.image }= {}) => {
   return multer({ storage, fileFilter, limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 20, parts: 21, fieldSize: 64 * 1024 } });
 };
 
+// Accept up to 5 compressed inquiry images (max 5MB each) alongside text fields.
+export const inquiryImageUploads = () => {
+  const storage = diskStorage({});
+  const fileFilter = (_req, file, cb) => {
+    if (fileValidation.image.includes(file.mimetype)) return cb(null, true);
+    return cb(new AppError(messages.upload.invalidFileType, 400, "UPLOAD_FILE_TYPE_NOT_ALLOWED"), false);
+  };
+  return multer({
+    storage,
+    fileFilter,
+    limits: { fileSize: 5 * 1024 * 1024, files: 5, fields: 10, parts: 15, fieldSize: 64 * 1024 },
+  }).array("images", 5);
+};
+
 // Accept one lesson video and PDF attachments in separate multipart fields.
 export const lessonUploads = () => {
   const storage = lessonStorage;

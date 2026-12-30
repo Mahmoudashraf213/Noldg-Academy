@@ -39,6 +39,8 @@ const ARABIC_TITLES_BY_ENGLISH = new Map([
   ["Account status changed", "تغيير حالة حساب"],
   ["New app update available", "يتوفر تحديث جديد للتطبيق"],
   ["Required app update available", "يلزم تحديث تطبيق نولدج"],
+  ["New student question", "سؤال جديد من طالب"],
+  ["Teacher replied to your question", "ردّ المعلم على سؤالك"],
 ]);
 
 const ARABIC_BODIES_BY_ENGLISH = new Map([
@@ -85,6 +87,8 @@ const ARABIC_TITLES_BY_TYPE = new Map([
   ["account_created", "إنشاء حساب جديد"],
   ["account_status_changed", "تغيير حالة حساب"],
   ["app_update_available", "يتوفر تحديث جديد للتطبيق"],
+  ["inquiry_new", "سؤال جديد من طالب"],
+  ["inquiry_replied", "ردّ المعلم على سؤالك"],
 ]);
 
 const hasArabic = (text) => /[\u0600-\u06FF]/.test(text);

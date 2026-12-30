@@ -61,6 +61,9 @@ model User {
   assessmentAttempts      AssessmentAttempt[]
   gradedAssessmentAnswers AssessmentAnswer[] @relation("AssessmentAnswerGrader")
   updatedPlatformSettings PlatformSettings[] @relation("PlatformSettingsUpdater")
+  studentInquiries        LessonInquiry[]    @relation("InquiryStudent")
+  teacherInquiries        LessonInquiry[]    @relation("InquiryTeacher")
+  inquiryMessages         LessonInquiryMessage[] @relation("InquiryMessageSender")
 
   @@index([name])
   @@index([status, deletionScheduledFor])
@@ -288,6 +291,7 @@ model TeacherProfile {
   profileImage         Json?
   commissionPercentage Float?
   approvalStatus       String   @default("pending") @db.VarChar(32)
+  inquiriesAvailable   Boolean  @default(true)
   rejectionReason      String?  @db.VarChar(1000)
   statusHistory        Json     @default("[]")
   reviewedBy           String?  @db.VarChar(24)
@@ -333,6 +337,7 @@ model Course {
   lessons  Lesson[]
   products Product[]
   assessments Assessment[]
+  inquiries LessonInquiry[]
 
   @@unique([teacherId, trackId, subjectId])
   @@map("courses")
@@ -367,6 +372,7 @@ model Lesson {
   assessments Assessment[] @relation("AssessmentLesson")
   watchedAssessments Assessment[] @relation("AssessmentWatchLesson")
   productLinks ProductLesson[]
+  inquiries LessonInquiry[]
 
   @@index([courseId, status, availableFrom, availableUntil])
   @@index([availableUntil])
@@ -805,4 +811,51 @@ model DevicePushToken {
   @@index([userId])
   @@index([platform, appVersionCode])
   @@map("device_push_tokens")
+}
+
+model LessonInquiry {
+  id                 String    @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  lessonId           String    @db.VarChar(24)
+  courseId           String    @db.VarChar(24)
+  teacherId          String    @db.VarChar(24)
+  studentId          String    @db.VarChar(24)
+  status             String    @default("pending") @db.VarChar(24)
+  isPublicFaq        Boolean   @default(false)
+  faqAnswerMessageId String?   @db.VarChar(24)
+  teacherReadAt      DateTime? @db.Timestamptz(3)
+  studentReadAt      DateTime? @db.Timestamptz(3)
+  lastMessageAt      DateTime  @default(now()) @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(3)
+
+  lesson   Lesson                 @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  course   Course                 @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  teacher  User                   @relation("InquiryTeacher", fields: [teacherId], references: [id], onDelete: Cascade)
+  student  User                   @relation("InquiryStudent", fields: [studentId], references: [id], onDelete: Cascade)
+  messages LessonInquiryMessage[]
+
+  @@index([lessonId, studentId, lastMessageAt(sort: Desc)])
+  @@index([lessonId, isPublicFaq, updatedAt(sort: Desc)])
+  @@index([teacherId, status, lastMessageAt(sort: Desc)])
+  @@index([teacherId, courseId, status, lastMessageAt(sort: Desc)])
+  @@index([studentId, courseId, lastMessageAt(sort: Desc)])
+  @@index([studentId, lastMessageAt(sort: Desc)])
+  @@map("lesson_inquiries")
+}
+
+model LessonInquiryMessage {
+  id         String   @id @default(dbgenerated("substr(md5(random()::text || clock_timestamp()::text), 1, 24)")) @db.VarChar(24)
+  inquiryId  String   @db.VarChar(24)
+  senderId   String   @db.VarChar(24)
+  senderRole String   @db.VarChar(16)
+  body       String   @default("") @db.VarChar(2000)
+  images     Json     @default("[]")
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  inquiry LessonInquiry @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  sender  User          @relation("InquiryMessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([inquiryId, createdAt(sort: Asc), id])
+  @@index([senderId, createdAt(sort: Desc)])
+  @@map("lesson_inquiry_messages")
 }

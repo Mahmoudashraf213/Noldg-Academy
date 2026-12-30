@@ -311,5 +311,17 @@ export const messages = {
         teacherCommissionFetched: "Teacher commission fetched successfully",
         teacherCommissionUpdated: "Teacher commission updated successfully",
     },
+    inquiry: {
+        ...generateMessage("Inquiry"),
+        lessonAccessRequired: "Purchase or unlock this lesson to view or ask questions",
+        lessonEnded: "This lesson has ended; past questions remain readable",
+        emptyMessage: "Enter a message or attach at least one image",
+        tooManyImages: "You can attach up to 5 images per message",
+        dailyLimitReached: "The teacher is currently busy and you reached the daily limit of 10 messages",
+        closed: "This inquiry has been marked as resolved by the teacher",
+        faqRequiresReply: "Add a teacher reply before pinning this question as a lesson FAQ",
+        availabilityUpdated: "Inquiry availability updated successfully",
+        messageSent: "Message sent successfully",
+    },
 };
 
