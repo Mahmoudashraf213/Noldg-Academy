@@ -12,8 +12,14 @@ import {
   userStatuses,
 } from "../../utils/constant/enum.js";
 import { fanoutNotification, notificationManagers } from "../notification/notification.utils.js";
+import { optimizeCloudinaryImageUrl } from "../../utils/cloud.js";
 
 const ACTIVE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+const resolveStudentAvatarUrl = (student) => {
+  const raw = student?.profileImage?.url || null;
+  return raw ? optimizeCloudinaryImageUrl(raw) : undefined;
+};
 
 const formatCourseTitle = (course) => {
   const subjectName = course?.subject?.name || "Course";
@@ -103,6 +109,7 @@ export const listTeacherStudents = async (req, res) => {
     select: {
       id: true,
       name: true,
+      profileImage: true,
       track: { select: { id: true, name: true } },
       studentProductAccess: {
         where: { product: { is: { courseId: { in: scopedCourseIds } } } },
@@ -145,9 +152,12 @@ export const listTeacherStudents = async (req, res) => {
       ]);
       const studentActivity = toActivity(lastActivityAt, now);
 
+      const avatarUrl = resolveStudentAvatarUrl(student);
+
       return {
         id: student.id,
         displayName: student.name,
+        ...(avatarUrl ? { avatarUrl } : {}),
         track: student.track ? { id: student.track.id, name: student.track.name } : null,
         courses,
         activity: studentActivity,
@@ -176,6 +186,7 @@ export const getTeacherStudentDetail = async (req, res, next) => {
     select: {
       id: true,
       name: true,
+      profileImage: true,
       track: { select: { id: true, name: true } },
     },
   });
@@ -360,9 +371,12 @@ export const getTeacherStudentDetail = async (req, res, next) => {
     ...orders.map((o) => o.createdAt),
   ]);
 
+  const avatarUrl = resolveStudentAvatarUrl(student);
+
   return res.status(200).json({
     id: student.id,
     displayName: student.name,
+    ...(avatarUrl ? { avatarUrl } : {}),
     track: student.track ? { id: student.track.id, name: student.track.name } : null,
     activity: toActivity(lastActivityAt, now),
     lastActivityAt: lastActivityAt ? lastActivityAt.toISOString() : null,

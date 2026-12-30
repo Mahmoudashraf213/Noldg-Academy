@@ -11,12 +11,14 @@ import {
   createAdmin,
   getAdmins,
   getAdminStudentById,
+  getAdminTeacherById,
   listAdminStudents,
   updateUserStatus,
 } from "../user/user.controller.js";
 import {
   adminStudentIdSchema,
   adminStudentsQuerySchema,
+  adminTeacherIdSchema,
   createAdminSchema,
   getUsersSchema,
   updateUserStatusSchema,
@@ -101,6 +103,12 @@ adminRouter.get(
   isAccountManager,
   isValid(adminStudentIdSchema, "params"),
   asyncHandler(getAdminStudentById)
+);
+adminRouter.get(
+  "/teachers/:teacherId",
+  isAccountManager,
+  isValid(adminTeacherIdSchema, "params"),
+  asyncHandler(getAdminTeacherById)
 );
 adminRouter.post(
   "/students/:studentId/devices/:deviceId/revoke",

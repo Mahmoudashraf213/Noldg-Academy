@@ -12,6 +12,11 @@ export const adminStudentIdSchema = joi.object({
   studentId: generalFields.objectId.required(),
 });
 
+// Validate the teacher identifier in admin teacher detail routes.
+export const adminTeacherIdSchema = joi.object({
+  teacherId: generalFields.objectId.required(),
+});
+
 // Limit account listing to a safe page size.
 export const getUsersSchema = joi.object({
   page: generalFields.page.default(1),

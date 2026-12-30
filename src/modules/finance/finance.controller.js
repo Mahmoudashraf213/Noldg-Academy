@@ -2,6 +2,7 @@ import { prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
 import { orderStatuses, roles, teacherApprovalStatuses } from "../../utils/constant/enum.js";
 import { normalizePhone } from "../../utils/phone.js";
+import { optimizeCloudinaryImageUrl } from "../../utils/cloud.js";
 import {
   listCairoDates,
   resolveCairoDateRange,
@@ -156,7 +157,14 @@ export const getFinanceBreakdown = async (req, res) => {
       amount: true,
       studentId: true,
       teacherId: true,
-      teacher: { select: { id: true, name: true } },
+      teacher: {
+        select: {
+          id: true,
+          name: true,
+          profileImage: true,
+          teacherProfile: { select: { profileImage: true } },
+        },
+      },
       product: {
         select: {
           course: {
@@ -187,7 +195,10 @@ export const getFinanceBreakdown = async (req, res) => {
   for (const row of sales) {
     const id = row.teacher?.id || row.teacherId;
     const name = row.teacher?.name || "Teacher";
-    const entry = grouped.get(id) ?? { id, name, students: new Set(), amount: 0 };
+    const rawPhoto = row.teacher?.teacherProfile?.profileImage?.url || row.teacher?.profileImage?.url || null;
+    const avatarUrl = rawPhoto ? optimizeCloudinaryImageUrl(rawPhoto) : undefined;
+    const entry = grouped.get(id) ?? { id, name, avatarUrl, students: new Set(), amount: 0 };
+    if (!entry.avatarUrl && avatarUrl) entry.avatarUrl = avatarUrl;
     if (row.studentId) entry.students.add(row.studentId);
     entry.amount = round2(entry.amount + Number(row.amount));
     grouped.set(id, entry);
@@ -196,7 +207,13 @@ export const getFinanceBreakdown = async (req, res) => {
   return res.status(200).json({
     by: "teacher",
     rows: [...grouped.values()]
-      .map(({ id, name, students, amount }) => ({ id, name, studentsCount: students.size, amount }))
+      .map(({ id, name, avatarUrl, students, amount }) => ({
+        id,
+        name,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        studentsCount: students.size,
+        amount,
+      }))
       .sort((a, b) => b.amount - a.amount),
   });
 };

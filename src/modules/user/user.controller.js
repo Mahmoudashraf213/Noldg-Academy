@@ -12,9 +12,15 @@ import bcrypt from "bcrypt";
 import { Prisma } from "@prisma/client";
 import { formatRegisteredDevice, getMaxDevicesForStudent } from "./device.utils.js";
 import { normalizePhone } from "../../utils/phone.js";
+import { optimizeCloudinaryImageUrl } from "../../utils/cloud.js";
 import { purgeExpiredPendingDeletionIfNeeded } from "../auth/account-deletion.utils.js";
 
 const defaultManageableStatuses = { in: [userStatuses.ACTIVE, userStatuses.SUSPENDED] };
+
+const resolveAvatarUrl = (user) => {
+  const raw = user?.teacherProfile?.profileImage?.url || user?.profileImage?.url || null;
+  return raw ? optimizeCloudinaryImageUrl(raw) : undefined;
+};
 
 // Exclude secrets before returning account data from management routes.
 const publicUser = (user) => {
@@ -126,6 +132,7 @@ export const getUsers = async (req, res) => {
   const [users, total] = await Promise.all([
     User.findMany({
       where,
+      include: { teacherProfile: { select: { profileImage: true } } },
       orderBy: { createdAt: "desc" },
       skip,
       take: limit,
@@ -133,12 +140,18 @@ export const getUsers = async (req, res) => {
     User.count({ where }),
   ]);
 
+  const serializedUsers = users.map((user) => {
+    const avatarUrl = resolveAvatarUrl(user);
+    const { teacherProfile: _teacherProfile, ...account } = publicUser(user);
+    return { ...account, ...(avatarUrl ? { avatarUrl } : {}) };
+  });
+
   return res.status(200).json({
     message: messages.user.fetchedSuccessfully,
     success: true,
     count: total,
-    data: users.map(publicUser),
-    items: users.map(publicUser),
+    data: serializedUsers,
+    items: serializedUsers,
     page,
     pageSize: limit,
     total,
@@ -199,6 +212,7 @@ export const listAdminStudents = async (req, res) => {
         name: true,
         phone: true,
         parentPhone: true,
+        profileImage: true,
         status: true,
         createdAt: true,
         track: { select: { id: true, name: true } },
@@ -211,16 +225,20 @@ export const listAdminStudents = async (req, res) => {
     User.count({ where }),
   ]);
 
-  const items = students.map((student) => ({
-    id: student.id,
-    name: student.name,
-    phone: student.phone,
-    ...(student.parentPhone ? { parentPhone: student.parentPhone } : {}),
-    status: student.status,
-    track: student.track ? { id: student.track.id, name: student.track.name } : null,
-    deviceCount: student._count.devices,
-    createdAt: student.createdAt.toISOString(),
-  }));
+  const items = students.map((student) => {
+    const avatarUrl = resolveAvatarUrl(student);
+    return {
+      id: student.id,
+      name: student.name,
+      phone: student.phone,
+      ...(student.parentPhone ? { parentPhone: student.parentPhone } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
+      status: student.status,
+      track: student.track ? { id: student.track.id, name: student.track.name } : null,
+      deviceCount: student._count.devices,
+      createdAt: student.createdAt.toISOString(),
+    };
+  });
 
   return res.status(200).json({ items, page, pageSize, total });
 };
@@ -236,6 +254,7 @@ export const getAdminStudentById = async (req, res, next) => {
         name: true,
         phone: true,
         parentPhone: true,
+        profileImage: true,
         status: true,
         suspensionReason: true,
         activeDeviceId: true,
@@ -268,18 +287,133 @@ export const getAdminStudentById = async (req, res, next) => {
   }
 
   const devices = student.devices.map((device) => formatRegisteredDevice(device, student.activeDeviceId));
+  const avatarUrl = resolveAvatarUrl(student);
 
   return res.status(200).json({
     id: student.id,
     name: student.name,
     phone: student.phone,
     ...(student.parentPhone ? { parentPhone: student.parentPhone } : {}),
+    ...(avatarUrl ? { avatarUrl } : {}),
     status: student.status,
     ...(student.suspensionReason ? { suspensionReason: student.suspensionReason } : {}),
     track: student.track ? { id: student.track.id, name: student.track.name } : null,
     createdAt: student.createdAt.toISOString(),
     devices,
     orderCounts: counts,
+  });
+};
+
+// Get full teacher detail for admin management (profile, bio, approved courses, student/order/rating stats).
+export const getAdminTeacherById = async (req, res, next) => {
+  const { teacherId } = req.validatedParams;
+  const [teacher, courses, enrolledStudents, ratingAgg, orderGroups] = await Promise.all([
+    User.findFirst({
+      where: { id: teacherId, roles: roles.TEACHER, status: defaultManageableStatuses },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        profileImage: true,
+        status: true,
+        suspensionReason: true,
+        createdAt: true,
+        teacherProfile: {
+          select: {
+            id: true,
+            bio: true,
+            profileImage: true,
+            approvalStatus: true,
+            rejectionReason: true,
+            reviewedAt: true,
+            inquiriesAvailable: true,
+          },
+        },
+      },
+    }),
+    prisma.course.findMany({
+      where: { teacherId },
+      select: {
+        id: true,
+        subject: { select: { name: true } },
+        track: { select: { name: true } },
+        _count: { select: { lessons: { where: { status: "published" } } } },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.productAccess.findMany({
+      where: { product: { is: { course: { is: { teacherId } } } } },
+      distinct: ["studentId"],
+      select: { studentId: true },
+    }),
+    prisma.teacherRating.aggregate({
+      where: { teacherId },
+      _avg: { stars: true },
+      _count: { _all: true },
+    }),
+    prisma.order.groupBy({
+      by: ["status"],
+      where: { teacherId },
+      _count: { _all: true },
+    }),
+  ]);
+
+  if (!teacher) {
+    return next(new AppError(messages.user.notExist, 404, "NOT_FOUND"));
+  }
+
+  let completedOrdersCount = 0;
+  let pendingOrdersCount = 0;
+  for (const group of orderGroups) {
+    if (group.status === orderStatuses.APPROVED) completedOrdersCount += group._count._all;
+    else if (
+      group.status === orderStatuses.PENDING_PAYMENT ||
+      group.status === orderStatuses.PENDING_REVIEW
+    ) {
+      pendingOrdersCount += group._count._all;
+    }
+  }
+
+  const courseRows = courses.map((course) => ({
+    id: course.id,
+    subjectName: course.subject?.name || "",
+    trackName: course.track?.name || "",
+    publishedLessonsCount: course._count.lessons,
+  }));
+  const publishedLessonsCount = courseRows.reduce((sum, item) => sum + item.publishedLessonsCount, 0);
+  const ratingCount = ratingAgg._count._all ?? 0;
+  const rawAvg = ratingAgg._avg?.stars;
+  const ratingAverage =
+    ratingCount > 0 && typeof rawAvg === "number" ? Math.round(rawAvg * 10) / 10 : null;
+  const avatarUrl = resolveAvatarUrl(teacher);
+
+  return res.status(200).json({
+    id: teacher.id,
+    name: teacher.name,
+    phone: teacher.phone,
+    ...(avatarUrl ? { avatarUrl } : {}),
+    status: teacher.status,
+    ...(teacher.suspensionReason ? { suspensionReason: teacher.suspensionReason } : {}),
+    createdAt: teacher.createdAt.toISOString(),
+    bio: teacher.teacherProfile?.bio || "",
+    ...(teacher.teacherProfile?.id ? { applicationId: teacher.teacherProfile.id } : {}),
+    ...(teacher.teacherProfile?.approvalStatus
+      ? { approvalStatus: teacher.teacherProfile.approvalStatus }
+      : {}),
+    ...(teacher.teacherProfile?.reviewedAt
+      ? { reviewedAt: teacher.teacherProfile.reviewedAt.toISOString() }
+      : {}),
+    inquiriesAvailable: teacher.teacherProfile?.inquiriesAvailable ?? true,
+    courses: courseRows,
+    stats: {
+      coursesCount: courseRows.length,
+      publishedLessonsCount,
+      studentsCount: enrolledStudents.length,
+      completedOrdersCount,
+      pendingOrdersCount,
+      ratingAverage,
+      ratingCount,
+    },
   });
 };
 
