@@ -43,6 +43,12 @@ export const bootStrap = (app, express) => {
     throw new Error("Production requires a SECRET_KEY of at least 32 bytes and an expiring access token");
   }
   app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+  });
   // parse req (preserve rawBody on webhook paths for cryptographic HMAC verification)
   app.use(express.json({
     limit: "100kb",
