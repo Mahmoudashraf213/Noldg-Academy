@@ -104,6 +104,9 @@ export const listTeacherStudents = async (req, res) => {
       OR: [
         { studentProductAccess: { some: { product: { is: { courseId: { in: scopedCourseIds } } } } } },
         { studentOrders: { some: { teacherId, product: { is: { courseId: { in: scopedCourseIds } } } } } },
+        { lessonProgress: { some: { lesson: { is: { courseId: { in: scopedCourseIds } } } } } },
+        { assessmentAttempts: { some: { assessment: { is: { teacherId, courseId: { in: scopedCourseIds } } } } } },
+        { studentInquiries: { some: { teacherId, courseId: { in: scopedCourseIds } } } },
       ],
     },
     select: {
@@ -121,7 +124,7 @@ export const listTeacherStudents = async (req, res) => {
       },
       lessonProgress: {
         where: { lesson: { is: { courseId: { in: scopedCourseIds } } } },
-        select: { updatedAt: true },
+        select: { updatedAt: true, lesson: { select: { courseId: true } } },
       },
       playbackSessions: {
         where: { lesson: { is: { courseId: { in: scopedCourseIds } } } },
@@ -129,7 +132,11 @@ export const listTeacherStudents = async (req, res) => {
       },
       assessmentAttempts: {
         where: { assessment: { is: { teacherId, courseId: { in: scopedCourseIds } } } },
-        select: { updatedAt: true },
+        select: { updatedAt: true, assessment: { select: { courseId: true } } },
+      },
+      studentInquiries: {
+        where: { teacherId, courseId: { in: scopedCourseIds } },
+        select: { courseId: true, lastMessageAt: true },
       },
     },
   });
@@ -137,18 +144,28 @@ export const listTeacherStudents = async (req, res) => {
   const rows = students
     .map((student) => {
       const courseIds = new Set();
-      for (const access of student.studentProductAccess) courseIds.add(access.product.courseId);
-      for (const order of student.studentOrders) courseIds.add(order.product.courseId);
+      for (const access of student.studentProductAccess ?? []) courseIds.add(access.product.courseId);
+      for (const order of student.studentOrders ?? []) courseIds.add(order.product.courseId);
+      for (const progress of student.lessonProgress ?? []) {
+        if (progress.lesson?.courseId) courseIds.add(progress.lesson.courseId);
+      }
+      for (const attempt of student.assessmentAttempts ?? []) {
+        if (attempt.assessment?.courseId) courseIds.add(attempt.assessment.courseId);
+      }
+      for (const inquiry of student.studentInquiries ?? []) {
+        if (inquiry.courseId) courseIds.add(inquiry.courseId);
+      }
       const courses = [...courseIds]
         .filter((id) => courseMap.has(id))
         .map((id) => ({ id, title: courseMap.get(id) }));
 
       const lastActivityAt = maxDate([
-        ...student.lessonProgress.map((p) => p.updatedAt),
-        ...student.playbackSessions.map((s) => s.lastHeartbeatAt),
-        ...student.assessmentAttempts.map((a) => a.updatedAt),
-        ...student.studentProductAccess.map((a) => a.createdAt),
-        ...student.studentOrders.map((o) => o.createdAt),
+        ...(student.lessonProgress ?? []).map((p) => p.updatedAt),
+        ...(student.playbackSessions ?? []).map((s) => s.lastHeartbeatAt),
+        ...(student.assessmentAttempts ?? []).map((a) => a.updatedAt),
+        ...(student.studentInquiries ?? []).map((i) => i.lastMessageAt),
+        ...(student.studentProductAccess ?? []).map((a) => a.createdAt),
+        ...(student.studentOrders ?? []).map((o) => o.createdAt),
       ]);
       const studentActivity = toActivity(lastActivityAt, now);
 
@@ -218,7 +235,7 @@ export const getTeacherStudentDetail = async (req, res, next) => {
     return next(new AppError(messages.teacher.studentNotFound, 404, "STUDENT_NOT_FOUND"));
   }
 
-  const [accesses, orders, progressRows, playbackRows, attempts] = await Promise.all([
+  const [accesses, orders, progressRows, playbackRows, attempts, inquiries] = await Promise.all([
     prisma.productAccess.findMany({
       where: { studentId, product: { is: { courseId: { in: courseIds } } } },
       select: {
@@ -249,7 +266,14 @@ export const getTeacherStudentDetail = async (req, res, next) => {
     }),
     prisma.lessonProgress.findMany({
       where: { studentId, lesson: { is: { courseId: { in: courseIds } } } },
-      select: { lessonId: true, videoPublicId: true, durationSeconds: true, watchedSeconds: true, updatedAt: true },
+      select: {
+        lessonId: true,
+        videoPublicId: true,
+        durationSeconds: true,
+        watchedSeconds: true,
+        updatedAt: true,
+        lesson: { select: { courseId: true } },
+      },
     }),
     prisma.playbackSession.findMany({
       where: { studentId, lesson: { is: { courseId: { in: courseIds } } } },
@@ -274,9 +298,15 @@ export const getTeacherStudentDetail = async (req, res, next) => {
       },
       orderBy: { submittedAt: "desc" },
     }),
+    typeof prisma.lessonInquiry?.findMany === "function"
+      ? prisma.lessonInquiry.findMany({
+          where: { studentId, teacherId, courseId: { in: courseIds } },
+          select: { courseId: true, lastMessageAt: true },
+        })
+      : Promise.resolve([]),
   ]);
 
-  if (!accesses.length && !orders.length) {
+  if (!accesses.length && !orders.length && !progressRows.length && !attempts.length && !inquiries.length) {
     return next(new AppError(messages.teacher.studentNotFound, 404, "STUDENT_NOT_FOUND"));
   }
 
@@ -293,6 +323,15 @@ export const getTeacherStudentDetail = async (req, res, next) => {
   }
   for (const order of orders) {
     if (order.product?.courseId) relatedCourseIds.add(order.product.courseId);
+  }
+  for (const row of progressRows) {
+    if (row.lesson?.courseId) relatedCourseIds.add(row.lesson.courseId);
+  }
+  for (const attempt of attempts) {
+    if (attempt.assessment?.courseId) relatedCourseIds.add(attempt.assessment.courseId);
+  }
+  for (const inquiry of inquiries) {
+    if (inquiry.courseId) relatedCourseIds.add(inquiry.courseId);
   }
 
   const progressByLesson = new Map();
@@ -367,6 +406,7 @@ export const getTeacherStudentDetail = async (req, res, next) => {
     ...progressRows.map((p) => p.updatedAt),
     ...playbackRows.map((s) => s.lastHeartbeatAt),
     ...attempts.map((a) => a.updatedAt),
+    ...inquiries.map((i) => i.lastMessageAt),
     ...accesses.map((a) => a.createdAt),
     ...orders.map((o) => o.createdAt),
   ]);

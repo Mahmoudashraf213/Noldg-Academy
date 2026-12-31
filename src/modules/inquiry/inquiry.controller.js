@@ -121,8 +121,62 @@ export const createLessonInquiry = async (req, res, next) => {
   const uploadedImages = await uploadInquiryImages(files, `noldg/inquiries/${lesson.id}`);
 
   let created;
+  let appendedMessage = null;
   try {
-    created = await prisma.$transaction(async (tx) => {
+    ({ inquiry: created, appendedMessage } = await prisma.$transaction(async (tx) => {
+      const existingOpen =
+        typeof tx.lessonInquiry?.findFirst === "function"
+          ? await tx.lessonInquiry.findFirst({
+              where: {
+                studentId,
+                lessonId: lesson.id,
+                status: { not: inquiryStatuses.CLOSED },
+              },
+              orderBy: { lastMessageAt: "desc" },
+              select: { id: true },
+            })
+          : null;
+
+      if (existingOpen) {
+        const addedMsg = await tx.lessonInquiryMessage.create({
+          data: {
+            inquiryId: existingOpen.id,
+            senderId: studentId,
+            senderRole: "student",
+            body,
+            images: uploadedImages,
+          },
+        });
+        const reopened = await tx.lessonInquiry.update({
+          where: { id: existingOpen.id },
+          data: {
+            status: inquiryStatuses.PENDING,
+            studentReadAt: now,
+            lastMessageAt: addedMsg.createdAt ?? now,
+          },
+          include: inquiryListInclude,
+        });
+        await fanoutNotification(
+          {
+            userIds: [lesson.course.teacherId],
+            type: "inquiry_new",
+            title: "New student question",
+            body: `${student?.name || "Student"} · ${lesson.title}`,
+            entityId: reopened.id,
+            eventKey: `inquiry_new:${addedMsg.id}`,
+            data: {
+              inquiryId: reopened.id,
+              lessonId: lesson.id,
+              courseId: lesson.courseId,
+              lessonTitle: lesson.title,
+              studentName: student?.name || "",
+            },
+          },
+          tx,
+        );
+        return { inquiry: reopened, appendedMessage: addedMsg };
+      }
+
       const inquiry = await tx.lessonInquiry.create({
         data: {
           lessonId: lesson.id,
@@ -162,23 +216,36 @@ export const createLessonInquiry = async (req, res, next) => {
         },
         tx,
       );
-      return inquiry;
-    });
+      return { inquiry, appendedMessage: null };
+    }));
   } catch (error) {
     await cleanupUploadedInquiryImages(uploadedImages);
     throw error;
   }
 
   const summary = formatInquirySummary(created);
-  await triggerPusherEvent(teacherInquiriesChannelName(lesson.course.teacherId), "inquiry:created", {
-    inquiryId: created.id,
-    courseId: created.courseId,
-    lessonId: created.lessonId,
-  });
+  if (appendedMessage) {
+    await triggerPusherEvent(
+      [inquiryChannelName(created.id), teacherInquiriesChannelName(lesson.course.teacherId)],
+      "inquiry:message",
+      {
+        inquiryId: created.id,
+        status: created.status,
+        isPublicFaq: created.isPublicFaq,
+        message: formatMessageDto(appendedMessage),
+      },
+    );
+  } else {
+    await triggerPusherEvent(teacherInquiriesChannelName(lesson.course.teacherId), "inquiry:created", {
+      inquiryId: created.id,
+      courseId: created.courseId,
+      lessonId: created.lessonId,
+    });
+  }
 
-  return res.status(201).json({
+  return res.status(appendedMessage ? 200 : 201).json({
     success: true,
-    message: messages.inquiry.created,
+    message: appendedMessage ? messages.inquiry.messageSent : messages.inquiry.created,
     data: {
       inquiry: summary,
       messages: created.messages.map(formatMessageDto),

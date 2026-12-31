@@ -147,6 +147,7 @@ export const getMyAssessments = async (req, res, next) => {
       course: {
         select: {
           id: true,
+          trackId: true,
           teacherId: true,
           teacher: { select: { id: true, name: true } },
           subject: { select: { id: true, name: true } },
@@ -212,6 +213,7 @@ export const getMyAssessmentDetail = async (req, res, next) => {
       course: {
         select: {
           id: true,
+          trackId: true,
           teacherId: true,
           teacher: { select: { id: true, name: true } },
           subject: { select: { id: true, name: true } },

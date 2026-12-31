@@ -231,6 +231,28 @@ export const refreshPlaybackSource = async (req, res) => {
   });
 };
 
+const resolveLessonQuizThreshold = async (lessonId, transaction) => {
+  if (typeof transaction?.assessment?.findFirst === "function") {
+    const quiz = await transaction.assessment.findFirst({
+      where: { lessonId, type: "quiz", status: "published" },
+      select: { requiredWatchPercentage: true },
+    });
+    if (typeof quiz?.requiredWatchPercentage === "number") {
+      return quiz.requiredWatchPercentage;
+    }
+  }
+  if (typeof transaction?.platformSettings?.findUnique === "function") {
+    const settings = await transaction.platformSettings.findUnique({
+      where: { settingsKey: "platform" },
+      select: { quizUnlockWatchPercentage: true },
+    });
+    if (typeof settings?.quizUnlockWatchPercentage === "number") {
+      return settings.quizUnlockWatchPercentage;
+    }
+  }
+  return 75;
+};
+
 // Credit plausible continuous playback once, using server time rather than client duration claims.
 export const savePlaybackHeartbeat = async (req, res) => {
   const { sequence, positionSeconds, playbackRate, isPlaying } = req.body;
@@ -249,6 +271,7 @@ export const savePlaybackHeartbeat = async (req, res) => {
       throw new AppError(messages.learning.positionInvalid, 400, "INVALID_POSITION");
     }
     const where = { studentId_lessonId_videoPublicId: { studentId: req.authUser.id, lessonId: lesson.id, videoPublicId: session.videoPublicId } };
+    const quizThreshold = await resolveLessonQuizThreshold(lesson.id, transaction);
     // Allow idempotent client retries for the most recently accepted sequence without double-crediting.
     if (sequence === session.lastSequence && session.lastSequence > 0) {
       const progress = await transaction.lessonProgress.findUnique({ where });
@@ -257,19 +280,24 @@ export const savePlaybackHeartbeat = async (req, res) => {
         sequence,
         creditedSeconds: 0,
         expiresAt: session.expiresAt,
-        progress: formatLessonProgress(progress, lesson),
+        progress: formatLessonProgress(progress, lesson, quizThreshold),
       };
     }
     if (sequence !== session.lastSequence + 1) {
       throw new AppError(messages.learning.sequenceConflict, 409, "HEARTBEAT_OUT_OF_ORDER");
     }
     const elapsed = (now - session.lastHeartbeatAt) / 1000;
-    if (elapsed < 3) throw new AppError(messages.learning.heartbeatTooSoon, 429, "RATE_LIMITED");
+    const minElapsedSeconds = isPlaying ? 3 : 0.5;
+    if (elapsed < minElapsedSeconds) throw new AppError(messages.learning.heartbeatTooSoon, 429, "RATE_LIMITED");
     const delta = positionSeconds - session.lastPosition;
-    const budget = session.timeBudgetSeconds + elapsed * session.playbackRate;
-    const continuous = session.isPlaying && playbackRate === session.playbackRate && elapsed <= maximumHeartbeatGapSeconds
-      && delta > 0 && delta <= budget + 0.25;
-    const timeBudgetSeconds = continuous ? Math.max(-0.25, Math.min(0.25, budget - delta)) : 0;
+    const effectiveRate = Math.max(session.playbackRate, playbackRate);
+    const budget = session.timeBudgetSeconds + elapsed * effectiveRate;
+    const jitterTolerance = Math.max(0.75, effectiveRate * 0.75);
+    const continuous = session.isPlaying && elapsed <= maximumHeartbeatGapSeconds
+      && delta > 0 && delta <= budget + jitterTolerance;
+    const timeBudgetSeconds = continuous
+      ? Math.max(-jitterTolerance, Math.min(0.5, budget - delta))
+      : 0;
     const update = await transaction.playbackSession.updateMany({
       where: { id: session.id, status: "active", lastSequence: session.lastSequence },
       data: {
@@ -297,7 +325,7 @@ export const savePlaybackHeartbeat = async (req, res) => {
       sequence,
       creditedSeconds: Number(Math.max(0, watchedSeconds - progress.watchedSeconds).toFixed(3)),
       expiresAt: new Date(now.getTime() + playbackLeaseMs),
-      progress: formatLessonProgress(saved, lesson),
+      progress: formatLessonProgress(saved, lesson, quizThreshold),
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   return res.status(200).json({ message: messages.learning.heartbeatSaved, success: true, data: result, watchedSeconds: result.progress.watchedSeconds, watchedPercent: result.progress.watchedPercentage, thresholdReached: result.progress.thresholdReached, nextHeartbeatInSeconds: heartbeatIntervalSeconds, serverNow: new Date() });

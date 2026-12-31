@@ -118,7 +118,7 @@ export const validateAssessmentSettings = async (settings, transaction, poolSize
   }
   const targetMode = settings.targetMode || assessmentTargetModes.ALL_COURSE_STUDENTS;
   const studentIds = Array.isArray(settings.targetStudentIds) ? settings.targetStudentIds : [];
-  if (targetMode === assessmentTargetModes.ALL_COURSE_STUDENTS && studentIds.length > 0) {
+  if (targetMode !== assessmentTargetModes.SELECTED_STUDENTS && studentIds.length > 0) {
     throw new AppError(messages.assessment.targetStudentInvalid, 400, "TARGET_STUDENT_INVALID");
   }
   if (targetMode === assessmentTargetModes.SELECTED_STUDENTS) {
@@ -160,6 +160,14 @@ export const hasAssessmentEntitlement = async (
   now = new Date(),
   accessibleCourseIds = null
 ) => {
+  if (assessment.targetMode === assessmentTargetModes.ALL_TRACK_STUDENTS) {
+    const courseTrackId =
+      assessment.course?.trackId ??
+      (await transaction.course.findUnique({ where: { id: assessment.courseId }, select: { trackId: true } }))?.trackId;
+    if (!courseTrackId) return false;
+    const student = await transaction.user.findUnique({ where: { id: studentId }, select: { trackId: true } });
+    return Boolean(student?.trackId && student.trackId === courseTrackId);
+  }
   if (assessment.type === assessmentTypes.EXAM) {
     if (accessibleCourseIds) return accessibleCourseIds.has(assessment.courseId);
     return Boolean(

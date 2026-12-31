@@ -3,6 +3,7 @@ import { prisma } from "../../../db/index.js";
 import { AppError } from "../../utils/appError.js";
 import {
   assessmentStatuses,
+  assessmentTargetModes,
   assessmentTypes,
   attemptStatuses,
   lessonStatuses,
@@ -299,24 +300,51 @@ export const getStudentDashboard = async (req, res) => {
     ...accessibleLessons.map((lesson) => lesson.courseId),
   ]);
   const accessibleLessonIdSet = new Set(accessibleLessons.map((lesson) => lesson.id));
+  const assessmentWhereOr = [];
+  if (accessibleCourseIds.size) {
+    assessmentWhereOr.push({ courseId: { in: [...accessibleCourseIds] } });
+  }
+  if (student?.trackId) {
+    assessmentWhereOr.push({
+      targetMode: assessmentTargetModes.ALL_TRACK_STUDENTS,
+      course: { is: { trackId: student.trackId } },
+    });
+  }
 
-  const assessmentsRaw = accessibleCourseIds.size
+  const assessmentsRaw = assessmentWhereOr.length
     ? await prisma.assessment.findMany({
         where: {
           status: assessmentStatuses.PUBLISHED,
-          courseId: { in: [...accessibleCourseIds] },
+          OR: assessmentWhereOr,
         },
         orderBy: [{ closesAt: "asc" }, { createdAt: "desc" }],
       })
     : [];
 
   const accessibleAssessments = assessmentsRaw.filter((assessment) => {
-    if (assessment.lessonId && !accessibleLessonIdSet.has(assessment.lessonId)) return false;
-    if (assessment.targetMode === "selected_students") {
+    if (assessment.targetMode === assessmentTargetModes.SELECTED_STUDENTS) {
       const ids = Array.isArray(assessment.targetStudentIds) ? assessment.targetStudentIds : [];
       if (!ids.includes(studentId)) return false;
     }
-    return true;
+    if (assessment.targetMode === assessmentTargetModes.ALL_TRACK_STUDENTS) {
+      return true;
+    }
+    if (assessment.type === assessmentTypes.EXAM) {
+      return ownedAnyCourseIds.has(assessment.courseId);
+    }
+    if (assessment.lessonId) {
+      if (!accessibleLessonIdSet.has(assessment.lessonId)) return false;
+      if (assessment.type === assessmentTypes.QUIZ) {
+        const threshold =
+          typeof assessment.requiredWatchPercentage === "number"
+            ? assessment.requiredWatchPercentage
+            : quizThreshold;
+        const watched = progressByLesson.get(assessment.lessonId)?.watchedPercent ?? 0;
+        if (watched < threshold) return false;
+      }
+      return true;
+    }
+    return ownedAnyCourseIds.has(assessment.courseId);
   });
 
   const submittedAssessmentIds = new Set(attemptsRaw.map((attempt) => attempt.assessmentId));

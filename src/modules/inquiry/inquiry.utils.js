@@ -69,13 +69,26 @@ export const formatPublicFaqDto = (inquiry) => {
   const ordered = [...(inquiry.messages ?? [])].sort(
     (left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id),
   );
-  const question = ordered.find((msg) => msg.senderRole === "student") ?? ordered[0];
   const answer =
     (inquiry.faqAnswerMessageId
       ? ordered.find((msg) => msg.id === inquiry.faqAnswerMessageId && msg.senderRole === "teacher")
       : null) ??
     [...ordered].reverse().find((msg) => msg.senderRole === "teacher");
-  if (!question || !answer) return null;
+  if (!answer) return null;
+
+  const answerIndex = ordered.findIndex((msg) => msg.id === answer.id);
+  let question = null;
+  for (let idx = answerIndex - 1; idx >= 0; idx -= 1) {
+    if (ordered[idx].senderRole === "student") {
+      question = ordered[idx];
+      break;
+    }
+  }
+  if (!question) {
+    question = ordered.find((msg) => msg.senderRole === "student") ?? ordered[0];
+  }
+  if (!question) return null;
+
   return {
     id: inquiry.id,
     lessonId: inquiry.lessonId,

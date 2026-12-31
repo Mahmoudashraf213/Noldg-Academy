@@ -141,6 +141,7 @@ export const assessmentShowResults = {
 
 export const assessmentTargetModes = {
   ALL_COURSE_STUDENTS: "all_course_students",
+  ALL_TRACK_STUDENTS: "all_track_students",
   SELECTED_STUDENTS: "selected_students",
 };
 

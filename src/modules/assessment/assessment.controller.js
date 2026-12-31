@@ -253,7 +253,9 @@ export const publishAssessment = async (req, res) => {
           courseId: existing.courseId,
           lessonId: existing.lessonId,
           packagesOnly: false,
-          isFree: existing.type !== assessmentTypes.EXAM && Boolean(lesson?.isFree),
+          isFree:
+            existing.targetMode === assessmentTargetModes.ALL_TRACK_STUDENTS ||
+            (existing.type !== assessmentTypes.EXAM && Boolean(lesson?.isFree)),
           type: "assessment_published",
           title: `New ${existing.type}`,
           body: existing.title,
@@ -297,7 +299,9 @@ export const closeAssessment = async (req, res) => {
           courseId: existing.courseId,
           lessonId: existing.lessonId,
           packagesOnly: false,
-          isFree: existing.type !== assessmentTypes.EXAM && Boolean(lesson?.isFree),
+          isFree:
+            existing.targetMode === assessmentTargetModes.ALL_TRACK_STUDENTS ||
+            (existing.type !== assessmentTypes.EXAM && Boolean(lesson?.isFree)),
           type: "assessment_closed",
           title: "Assessment closed",
           body: existing.title,
