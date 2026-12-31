@@ -11,9 +11,11 @@ import {
   validateAssessmentSettings,
 } from "../src/modules/assessment/assessment.utils.js";
 import { getStudentDashboard } from "../src/modules/dashboard/dashboard.controller.js";
+import { updateAssessment } from "../src/modules/assessment/assessment.controller.js";
 import { createLessonInquiry } from "../src/modules/inquiry/inquiry.controller.js";
 import { formatPublicFaqDto } from "../src/modules/inquiry/inquiry.utils.js";
 import {
+  assessmentStatuses,
   assessmentTargetModes,
   assessmentTypes,
   inquiryStatuses,
@@ -454,5 +456,214 @@ test("createLessonInquiry continues open thread per student+lesson and formatPub
     assert.equal(res.body.data.messages.length, 2);
   } finally {
     [prisma.user.findUnique, prisma.lesson.findFirst, prisma.$transaction] = originals;
+  }
+});
+
+test("updateAssessment allows full edit on published exam/homework/quiz with 0 attempts and locks once started or closed", async () => {
+  const oldTx = prisma.$transaction;
+  let current = null;
+  let queuedFanout = null;
+  const futureStart = new Date(Date.now() + 60 * 60 * 1000);
+  const futureEnd = new Date(Date.now() + 3 * 60 * 60 * 1000);
+  const laterEnd = new Date(Date.now() + 5 * 60 * 60 * 1000);
+  try {
+    prisma.$transaction = async (cb) =>
+      cb({
+        assessment: {
+          findUnique: async () => current,
+          update: async ({ data }) => {
+            current = {
+              ...current,
+              ...data,
+              questions: data.questions?.create
+                ? data.questions.create.map((q, idx) => ({ id: `aq-${idx}`, ...q }))
+                : current.questions,
+            };
+            return current;
+          },
+        },
+        teacherProfile: { findFirst: async () => ({ id: "tp1" }) },
+        question: {
+          findMany: async ({ where }) =>
+            where.id.in.map((id) => ({
+              id,
+              text: `Question ${id}`,
+              type: "multiple_choice",
+              options: [{ text: "A" }, { text: "B" }],
+              correctAnswer: 0,
+              explanation: "",
+              imageUrl: null,
+            })),
+        },
+        lesson: { findFirst: async () => ({ id: "lsn1", courseId: "crs1" }) },
+        course: { findUnique: async () => ({ teacherId: "tch1" }) },
+        user: { findMany: async () => [] },
+        notification: { createMany: async () => ({ count: 0 }) },
+        notificationFanout: {
+          upsert: async ({ create }) => {
+            queuedFanout = create;
+            return create;
+          },
+        },
+      });
+
+    // 1. Published exam with 0 attempts -> full edit allowed (title + targetMode=all_track_students + questions) + triggers free fanout
+    current = {
+      id: "ex-pub-0",
+      teacherId: "tch1",
+      courseId: "crs1",
+      lessonId: null,
+      type: assessmentTypes.EXAM,
+      title: "Original Published Exam",
+      status: assessmentStatuses.PUBLISHED,
+      opensAt: futureStart,
+      closesAt: futureEnd,
+      durationMinutes: 45,
+      maxAttempts: 1,
+      shuffle: true,
+      showResults: "immediate",
+      targetMode: assessmentTargetModes.ALL_COURSE_STUDENTS,
+      targetStudentIds: [],
+      questions: [{ id: "aq1", sourceQuestionId: "q1" }],
+      _count: { attempts: 0 },
+    };
+    const examRes = mockRes();
+    await updateAssessment(
+      {
+        authUser: { id: "tch1", roles: "teacher" },
+        validatedParams: { assessmentId: "ex-pub-0" },
+        body: {
+          title: "Updated Free Exam",
+          targetMode: assessmentTargetModes.ALL_TRACK_STUDENTS,
+          studentIds: [],
+          questionIds: ["q1", "q2"],
+        },
+      },
+      examRes,
+    );
+    assert.equal(examRes.statusCode, 200);
+    assert.equal(examRes.body.data.title, "Updated Free Exam");
+    assert.equal(examRes.body.data.targetMode, assessmentTargetModes.ALL_TRACK_STUDENTS);
+    assert.deepEqual(examRes.body.data.questionIds, ["q1", "q2"]);
+    assert.equal(queuedFanout?.eventKey, "assessment_opened_free:ex-pub-0");
+    assert.equal(queuedFanout?.payload?.isFree, true);
+
+    // 2. Published homework with 0 attempts -> full edit allowed
+    queuedFanout = null;
+    current = {
+      id: "hw-pub-0",
+      teacherId: "tch1",
+      courseId: "crs1",
+      lessonId: null,
+      type: assessmentTypes.HOMEWORK,
+      title: "Original HW",
+      status: assessmentStatuses.PUBLISHED,
+      opensAt: futureStart,
+      closesAt: futureEnd,
+      durationMinutes: null,
+      maxAttempts: 1,
+      shuffle: true,
+      showResults: "immediate",
+      targetMode: assessmentTargetModes.ALL_COURSE_STUDENTS,
+      targetStudentIds: [],
+      questions: [{ id: "aq1", sourceQuestionId: "q1" }],
+      _count: { attempts: 0 },
+    };
+    const hwRes = mockRes();
+    await updateAssessment(
+      {
+        authUser: { id: "tch1", roles: "teacher" },
+        validatedParams: { assessmentId: "hw-pub-0" },
+        body: { title: "Free Track HW", targetMode: assessmentTargetModes.ALL_TRACK_STUDENTS, studentIds: [] },
+      },
+      hwRes,
+    );
+    assert.equal(hwRes.statusCode, 200);
+    assert.equal(hwRes.body.data.targetMode, assessmentTargetModes.ALL_TRACK_STUDENTS);
+    assert.equal(queuedFanout?.eventKey, "assessment_opened_free:hw-pub-0");
+
+    // 3. Published quiz with 0 attempts -> full edit allowed
+    current = {
+      id: "qz-pub-0",
+      teacherId: "tch1",
+      courseId: "crs1",
+      lessonId: "lsn1",
+      type: assessmentTypes.QUIZ,
+      title: "Original Quiz",
+      status: assessmentStatuses.PUBLISHED,
+      opensAt: null,
+      closesAt: null,
+      durationMinutes: null,
+      maxAttempts: 1,
+      requiredWatchPercentage: 75,
+      shuffle: true,
+      showResults: "immediate",
+      targetMode: assessmentTargetModes.ALL_COURSE_STUDENTS,
+      targetStudentIds: [],
+      questions: [{ id: "aq1", sourceQuestionId: "q1" }],
+      _count: { attempts: 0 },
+    };
+    const qzRes = mockRes();
+    await updateAssessment(
+      {
+        authUser: { id: "tch1", roles: "teacher" },
+        validatedParams: { assessmentId: "qz-pub-0" },
+        body: { title: "Edited Quiz", requiredWatchPercentage: 60 },
+      },
+      qzRes,
+    );
+    assert.equal(qzRes.statusCode, 200);
+    assert.equal(qzRes.body.data.title, "Edited Quiz");
+    assert.equal(qzRes.body.data.requiredWatchPercentage, 60);
+
+    // 4. Published exam with >=1 attempts -> rejects title/targetMode edit, allows extending windowEnd only
+    current = {
+      ...current,
+      id: "ex-started",
+      lessonId: null,
+      type: assessmentTypes.EXAM,
+      opensAt: futureStart,
+      closesAt: futureEnd,
+      durationMinutes: 45,
+      _count: { attempts: 2 },
+    };
+    await assert.rejects(
+      updateAssessment(
+        {
+          authUser: { id: "tch1", roles: "teacher" },
+          validatedParams: { assessmentId: "ex-started" },
+          body: { title: "Blocked Rename" },
+        },
+        mockRes(),
+      ),
+      (err) => err.code === "ASSESSMENT_LOCKED" && err.statusCode === 409,
+    );
+    const extRes = mockRes();
+    await updateAssessment(
+      {
+        authUser: { id: "tch1", roles: "teacher" },
+        validatedParams: { assessmentId: "ex-started" },
+        body: { windowEnd: laterEnd.toISOString() },
+      },
+      extRes,
+    );
+    assert.equal(extRes.statusCode, 200);
+    assert.equal(extRes.body.data.windowEnd, laterEnd.toISOString());
+
+    // 5. Closed exam with 0 attempts -> remains locked
+    current = { ...current, status: assessmentStatuses.CLOSED, _count: { attempts: 0 } };
+    await assert.rejects(
+      updateAssessment(
+        {
+          authUser: { id: "tch1", roles: "teacher" },
+          validatedParams: { assessmentId: "ex-started" },
+          body: { title: "Cannot edit closed" },
+        },
+        mockRes(),
+      ),
+      (err) => err.code === "ASSESSMENT_LOCKED" && err.statusCode === 409,
+    );
+  } finally {
+    prisma.$transaction = oldTx;
   }
 });

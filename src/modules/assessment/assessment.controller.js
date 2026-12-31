@@ -158,7 +158,14 @@ export const updateAssessment = async (req, res) => {
       await assertAssessmentManager(req.authUser, existing.teacherId, transaction);
       const attemptCount = existing._count?.attempts ?? 0;
 
-      if (attemptCount > 0 || existing.status !== assessmentStatuses.DRAFT) {
+      if (
+        existing.status === assessmentStatuses.CLOSED ||
+        existing.status === assessmentStatuses.ARCHIVED
+      ) {
+        throw new AppError(messages.assessment.locked, 409, "ASSESSMENT_LOCKED");
+      }
+
+      if (attemptCount > 0) {
         if (
           existing.status === assessmentStatuses.PUBLISHED &&
           isLockedWindowExtensionOnly(existing, req.body)
@@ -192,10 +199,17 @@ export const updateAssessment = async (req, res) => {
         transaction,
         poolSize
       );
+      if (
+        existing.status === assessmentStatuses.PUBLISHED &&
+        settings.closesAt &&
+        settings.closesAt <= new Date()
+      ) {
+        throw new AppError(messages.assessment.windowInvalid, 400, "ASSESSMENT_WINDOW_INVALID");
+      }
       const snapshots = rawSelections
         ? await snapshotAssessmentQuestions(rawSelections, existing.teacherId, transaction)
         : null;
-      return transaction.assessment.update({
+      const updated = await transaction.assessment.update({
         where: { id: existing.id },
         data: {
           ...settings,
@@ -206,6 +220,27 @@ export const updateAssessment = async (req, res) => {
         },
         include: assessmentDetailInclude,
       });
+      if (
+        existing.status === assessmentStatuses.PUBLISHED &&
+        existing.targetMode !== assessmentTargetModes.ALL_TRACK_STUDENTS &&
+        updated.targetMode === assessmentTargetModes.ALL_TRACK_STUDENTS
+      ) {
+        await notifyCourseStudents(
+          {
+            courseId: existing.courseId,
+            lessonId: existing.lessonId,
+            packagesOnly: false,
+            isFree: true,
+            type: "assessment_published",
+            title: `New ${updated.type}`,
+            body: updated.title,
+            entityId: existing.id,
+            eventKey: `assessment_opened_free:${existing.id}`,
+          },
+          transaction
+        );
+      }
+      return updated;
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 60000 }
   );
