@@ -319,12 +319,15 @@ export const applyAsTeacher = async (req, res, next) => {
         entityId: updated.id, eventKey: `teacher_application:${updated.id}:${updated.updatedAt.toISOString()}`,
       }, transaction);
       await syncTeacherCourses(existingApplication.userId, req.body.offerings, transaction);
-      if (profileImage && previousImagePublicId) await queueMediaCleanup({ publicId: previousImagePublicId }, "image", false, transaction);
       return updated;
     });
   } catch (error) {
     await discardTeacherImage(profileImage);
     throw error;
+  }
+
+  if (profileImage && previousImagePublicId && previousImagePublicId !== profileImage.publicId) {
+    await discardTeacherImage({ publicId: previousImagePublicId });
   }
 
   const { user: updatedOwner, ...updatedProfileRest } = application;
@@ -415,12 +418,15 @@ export const updateMyTeacherProfile = async (req, res, next) => {
         include: { offerings: true },
       });
       if (offerings !== undefined) await syncTeacherCourses(profile.userId, offerings, transaction);
-      if (profileImage && previousImagePublicId) await queueMediaCleanup({ publicId: previousImagePublicId }, "image", false, transaction);
       return updated;
     });
   } catch (error) {
     await discardTeacherImage(profileImage);
     throw error;
+  }
+
+  if (profileImage && previousImagePublicId && previousImagePublicId !== profileImage.publicId) {
+    await discardTeacherImage({ publicId: previousImagePublicId });
   }
 
   const finalName = normalizedName ?? user.name;

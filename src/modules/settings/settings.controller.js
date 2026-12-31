@@ -7,6 +7,7 @@ import {
   formatPublicReleaseInfo,
   resolvePublishedAndroidRelease,
 } from "./published-release.utils.js";
+import { SEASONAL_THEMES } from "./settings.validation.js";
 
 const DEFAULT_WHATSAPP_NUMBER = "+201000000000";
 const PUBLIC_SETTINGS_CACHE_TTL_MS = 60_000;
@@ -54,6 +55,22 @@ const normalizeTransferInstructions = (saved) => {
   return { ar, en };
 };
 
+export const resolveSeasonalTheme = (saved) => {
+  const raw =
+    saved?.socialLinks && typeof saved.socialLinks === "object" && !Array.isArray(saved.socialLinks)
+      ? saved.socialLinks.seasonalTheme
+      : undefined;
+  return typeof raw === "string" && SEASONAL_THEMES.includes(raw) ? raw : "none";
+};
+
+const stripInternalSocialLinks = (socialLinks) => {
+  if (!socialLinks || typeof socialLinks !== "object" || Array.isArray(socialLinks)) {
+    return {};
+  }
+  const { seasonalTheme: _seasonalTheme, ...publicLinks } = socialLinks;
+  return publicLinks;
+};
+
 export const formatTargetAdminSettings = (saved, publishedRelease = null) => {
   const phone = typeof saved.supportPhone === "string" && saved.supportPhone.trim().length >= 4
     ? saved.supportPhone.trim()
@@ -68,6 +85,7 @@ export const formatTargetAdminSettings = (saved, publishedRelease = null) => {
     maxOpenOrdersPerStudent: Math.min(10, Math.max(1, Number(saved.maxOpenOrdersPerStudent ?? 3))),
     supportWhatsappNumber: phone,
     transferInstructions: normalizeTransferInstructions(saved),
+    seasonalTheme: resolveSeasonalTheme(saved),
     androidLatestVersionCode: Math.max(1, Number(saved.androidLatestVersionCode ?? 7)),
     androidMinVersionCode: Math.min(
       Math.max(1, Number(saved.androidLatestVersionCode ?? 7)),
@@ -140,11 +158,14 @@ export const getSettings = async (req, res) => {
     resolvePublishedAndroidRelease(),
   ]);
   const transferInstructions = normalizeTransferInstructions(settings);
+  const seasonalTheme = resolveSeasonalTheme(settings);
   const payload = {
     message: messages.settings.fetchedSuccessfully,
     success: true,
     data: {
       ...settings,
+      socialLinks: stripInternalSocialLinks(settings.socialLinks),
+      seasonalTheme,
       transferInstructions,
       paymentInstructions: settings.paymentInstructions || transferInstructions.ar,
       supportWhatsappNumber: settings.supportPhone || DEFAULT_WHATSAPP_NUMBER,
@@ -163,11 +184,19 @@ export const getSettings = async (req, res) => {
 export const updateSettings = async (req, res) => {
   const settings = await prisma.$transaction(async (transaction) => {
     const existing = await transaction.platformSettings.findUnique({ where: { settingsKey: "platform" } });
-    const unchanged = existing && Object.entries(req.body).every(([key, value]) => JSON.stringify(existing[key]) === JSON.stringify(value));
+    const existingSeasonalTheme = resolveSeasonalTheme(existing);
+    const updatePayload = { ...req.body };
+    if (updatePayload.socialLinks && typeof updatePayload.socialLinks === "object") {
+      updatePayload.socialLinks = {
+        ...updatePayload.socialLinks,
+        ...(existingSeasonalTheme !== "none" ? { seasonalTheme: existingSeasonalTheme } : {}),
+      };
+    }
+    const unchanged = existing && Object.entries(updatePayload).every(([key, value]) => JSON.stringify(existing[key]) === JSON.stringify(value));
     const saved = await transaction.platformSettings.upsert({
       where: { settingsKey: "platform" },
-      update: { ...req.body, updatedById: req.authUser.id },
-      create: { id: "platform", settingsKey: "platform", ...req.body, updatedById: req.authUser.id },
+      update: { ...updatePayload, updatedById: req.authUser.id },
+      create: { id: "platform", settingsKey: "platform", ...updatePayload, updatedById: req.authUser.id },
     });
     if (!unchanged) await transaction.auditLog.create({
       data: {
@@ -286,6 +315,18 @@ export const patchTargetAdminSettings = async (req, res, next) => {
     }
     if (nextMin > nextLatest) {
       dbPatch.androidMinVersionCode = nextLatest;
+    }
+    if (patch.seasonalTheme !== undefined) {
+      const baseSocialLinks =
+        existing.socialLinks && typeof existing.socialLinks === "object" && !Array.isArray(existing.socialLinks)
+          ? { ...existing.socialLinks }
+          : {};
+      if (patch.seasonalTheme === "none") {
+        delete baseSocialLinks.seasonalTheme;
+      } else {
+        baseSocialLinks.seasonalTheme = patch.seasonalTheme;
+      }
+      dbPatch.socialLinks = baseSocialLinks;
     }
     const beforeAll = formatTargetAdminSettings(existing, publishedRelease);
     const saved = await transaction.platformSettings.update({

@@ -32,6 +32,15 @@ const atMostTwoDecimals = (value, helpers) => {
   return value;
 };
 
+export const SEASONAL_THEMES = Object.freeze([
+  "none",
+  "ramadan",
+  "eid_fitr",
+  "eid_adha",
+  "back_to_school",
+  "new_year",
+]);
+
 // Target Blueprint 3.0 schema for PATCH /api/admin/settings (SUPER_ADMIN only).
 export const adminPatchSettingsSchema = joi.object({
   platformCommissionPercent: joi.number().min(0).max(100).custom(atMostTwoDecimals, "up to 2 decimal places").optional(),
@@ -47,6 +56,7 @@ export const adminPatchSettingsSchema = joi.object({
   }).optional(),
   androidLatestVersionCode: joi.number().integer().min(1).max(999999).optional(),
   androidMinVersionCode: joi.number().integer().min(1).max(999999).optional(),
+  seasonalTheme: joi.string().valid(...SEASONAL_THEMES).optional(),
 }).min(1);
 
 export const validateAdminSettingsPatch = (req, res, next) => {
